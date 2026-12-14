@@ -613,3 +613,122 @@ test("WaifuAuditApp defers heavy report previews until Report tab is active and 
     globalThis.ui = prevGlobals.ui;
   }
 });
+
+test("one write per audit, consistent history, lazy rows and fresh previews after report replacement", async (t) => {
+  const previous = Object.fromEntries(
+    ["game", "foundry", "fromUuid", "fromUuidSync", "ui"].map((key) => [key, globalThis[key]])
+  );
+  t.after(() => Object.assign(globalThis, previous));
+  installAppTestGlobals();
+  const { WaifuAuditApp } = await import("../scripts/app/audit-app.mjs");
+  const save = game.settings.set;
+  let writes = 0;
+  game.settings.set = async (ns, key, value) => {
+    if (key === LAST_AUDIT_REPORT_SETTING) writes += 1;
+    return save(ns, key, value);
+  };
+
+  const app = new WaifuAuditApp();
+  const first = await app.executeAudit();
+  assert.equal(writes, 1);
+  assert.equal(first.history.at(-1).generatedAt, first.generatedAt);
+  const second = await app.executeAudit();
+  assert.equal(writes, 2);
+  assert.equal(second.comparison.previousGeneratedAt, first.generatedAt);
+  assert.equal(second.comparison.currentGeneratedAt, second.generatedAt);
+
+  const hub = await app._prepareContext({});
+  assert.equal(hub.settingRows.length + hub.uuidRows.length + hub.flagGroupRows.length, 0);
+  assert.deepEqual(hub.drillPills.filter((tab) => tab.active).map((tab) => tab.id), ["hub"]);
+  app._activeTab = "storage";
+  const storage = await app._prepareContext({});
+  assert.equal(storage.settingRows.length, 3);
+  assert.equal(storage.flagGroupRows.length, 2);
+  assert.equal(storage.uuidRows.length, 0);
+  assert.match(storage.settingRows.find((r) => r.key === "gone.alpha").filterTags, /bloated/);
+  assert.equal((await app._prepareContext({ parts: ["masthead"] })).settingRows.length, 0);
+  app._activeTab = "report";
+  app.render();
+  await app._prepareContext({});
+  app._selection.settings.add("gone.alpha");
+  const replacement = structuredClone(second);
+  replacement.meta.worldTitle = "Another World";
+  assert.equal(WaifuAuditApp.openWindow(replacement), app);
+  assert.equal(app._selection.settings.size, 0);
+  assert.match((await app._prepareContext({})).visualReportHtml, /Another World/);
+});
+
+test("threshold editors validate before writing, preserve exact values and read current world settings", async (t) => {
+  const previous = Object.fromEntries(
+    ["game", "foundry", "fromUuid", "fromUuidSync", "ui"].map((key) => [key, globalThis[key]])
+  );
+  t.after(() => Object.assign(globalThis, previous));
+  installAppTestGlobals();
+  const { WaifuAuditApp } = await import("../scripts/app/audit-app.mjs");
+  const actions = WaifuAuditApp.DEFAULT_OPTIONS.actions;
+  const app = new WaifuAuditApp();
+  const report = await app.executeAudit();
+  assert.equal(report.thresholds.skipLargerWebp, true);
+  await game.settings.set(MODULE_ID, "maxWalls", 500);
+  await game.settings.set(MODULE_ID, "maxAssetBytes", 12345678);
+  app._activeTab = "report";
+  assert.equal((await app._prepareContext({})).inlineThresholds.maxWalls, 500);
+
+  const number = (initial, value, valid = true) => ({
+    defaultValue: String(initial), value: String(value), valueAsNumber: Number(value),
+    validity: { badInput: false }, reportValidity: () => valid
+  });
+  const fields = {
+    maxWalls: number(500, 777),
+    maxAssetMb: number(12, 12),
+    maxSettingKb: number(16, ""),
+    maxFlagKb: number(32, -1, false),
+    nearDuplicateWallTolerance: number(2, 0),
+    skipLargerWebp: { defaultChecked: true, checked: false }
+  };
+  let audits = 0;
+  app.executeAudit = async () => audits++;
+  app.element = { querySelector: () => ({
+    querySelector: (selector) => fields[selector.split('"')[1]]
+  }) };
+  await actions.saveInlineThresholds.call(app);
+  assert.equal(audits, 0);
+  assert.equal(game.settings.get(MODULE_ID, "maxWalls"), 500);
+  fields.maxFlagKb = number(32, 24);
+  await actions.saveInlineThresholds.call(app);
+  assert.equal(audits, 1);
+  assert.equal(game.settings.get(MODULE_ID, "maxAssetBytes"), 12345678);
+  assert.equal(game.settings.get(MODULE_ID, "maxWalls"), 777);
+  assert.equal(game.settings.get(MODULE_ID, "maxSettingBytes"), undefined);
+  assert.equal(game.settings.get(MODULE_ID, "maxFlagBytes"), 24 * 1024);
+  assert.equal(game.settings.get(MODULE_ID, "nearDuplicateWallTolerance"), 0);
+  assert.equal(game.settings.get(MODULE_ID, "skipLargerWebp"), false);
+
+  fields.maxSettingKb = number(16, 20);
+  app._openDialog = (config) => config.buttons[0].callback(null, {
+    form: { elements: { namedItem: (name) => fields[name] } }
+  });
+  await actions.openModuleSettings.call(app);
+  assert.equal(audits, 2);
+  assert.equal(game.settings.get(MODULE_ID, "maxSettingBytes"), 20 * 1024);
+});
+
+test("UUID source and target stay separate, and macro calls are excluded from unlink counts", async (t) => {
+  const previous = Object.fromEntries(
+    ["game", "foundry", "fromUuid", "fromUuidSync", "ui"].map((key) => [key, globalThis[key]])
+  );
+  t.after(() => Object.assign(globalThis, previous));
+  installAppTestGlobals();
+  game.macros.push({ id: "m", uuid: "Macro.m", name: "Run", command: 'fromUuid("Actor.missing999")' });
+  const { WaifuAuditApp } = await import("../scripts/app/audit-app.mjs");
+  const app = new WaifuAuditApp();
+  await app.executeAudit();
+  app._activeTab = "uuids";
+  const { uuidRows, uuidsUnmatchedCount } = await app._prepareContext({});
+  const hero = uuidRows.find((row) => row.label === "Hero");
+  assert.equal(hero.sourceBadge, "JournalEntryPage");
+  assert.equal(hero.targetDocType, "Actor");
+  assert.equal(hero.canUnlink, true);
+  assert.equal(uuidRows.find((row) => row.syntax === "from-uuid").canUnlink, false);
+  assert.equal(uuidsUnmatchedCount, 1);
+});

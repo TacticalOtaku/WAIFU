@@ -165,13 +165,19 @@ test("compareAuditReports calculates deltas and reports render extras maintenanc
       combatsCount: 1,
       staleCombatsCount: 1,
       staleCombats: [{ id: "c1" }],
-      brokenMediaCount: 0,
-      brokenMedia: [],
+      brokenMediaCount: 1,
+      brokenMedia: [{ src: "gone.webp", docName: "Hero", docType: "Actor", field: "img" }],
       unusedOptimizedCount: 0,
       unusedOptimizedFiles: []
     }
   });
 
+  const breakdown = current.statistics.scoreBreakdown;
+  assert.equal(current.summary.healthScore, 95);
+  assert.equal(breakdown.rawPenalty, 5);
+  assert.equal(breakdown.categories.reduce((sum, item) => sum + item.penalty, 0), 5);
+  assert.match(formatReportMarkdown(current, "en"), /Missing media −2 · Chat history −3/);
+  assert.match(formatReportJournalHtml(current, "ru"), /История чата −3/);
   const delta = compareAuditReports(current, previous);
   assert.ok(delta.healthDelta > 0);
   assert.equal(delta.brokenUuidsDelta, -2);

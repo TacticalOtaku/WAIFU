@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.4.0
+
+### Interface
+
+- Redesigned the overview, tabs and entity audit for Night and Parchment with bundled Unbounded, Onest and JetBrains Mono.
+- Added filter counts, one-click reset, hidden selection counts, keyboard search and scene inspector dismissal.
+- Aligned checkboxes with Foundry controls, preserved drafts when toggling fixes, and validated threshold edits before saving.
+
+### Performance
+
+- Tables now render when their tabs first open. Charts and UUID match rankings are reused within each audit.
+- Removed duplicate writes to world settings and redundant statistics calculations.
+
+### Fixes
+
+- UUID edits now affect only the selected occurrence. The source column identifies the document containing the link, and macro calls only offer supported actions.
+- Fixed stale report previews, filtering for oversized settings, media progress details and missing chat and media penalties in score breakdowns.
+- Saving audit thresholds preserves untouched byte limits and respects a zero wall tolerance.
+
 ## 1.3.1
 
 ### Fixed

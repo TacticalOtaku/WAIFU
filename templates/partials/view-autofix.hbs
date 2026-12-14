@@ -2,7 +2,7 @@
   <section class="waifu-card">
     <div class="waifu-card-head">
       <h3>{{localize "WAIFU.Autofix.QueueTitle"}}</h3>
-      <span class="waifu-badge is-ok">
+      <span class="waifu-badge is-ok" data-autofix-count role="status">
         {{localize "WAIFU.Autofix.SelectedCount" selected=autofixSelectedCount total=autofixQueue.length}}
       </span>
     </div>
@@ -55,7 +55,7 @@
           {{#if busy}}disabled{{/if}}
         >
           <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
-          {{localize "WAIFU.Autofix.ApplySelected"}} ({{autofixSelectedCount}})
+          <span>{{localize "WAIFU.Autofix.ApplySelected"}} (<span data-autofix-number>{{autofixSelectedCount}}</span>)</span>
         </button>
       </div>
     {{else}}

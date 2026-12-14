@@ -224,7 +224,7 @@ export async function patchDocumentUuidOccurrence(occurrence, action) {
     return true;
   }
 
-  if (branchRootKey === "command" || branchRootKey === "description" || branchRootKey === "documentUuid") {
+  if (["command", "description", "documentUuid", "text"].includes(branchRootKey) && segments.length === 1) {
     const current = doc[branchRootKey] ?? "";
     const patched = applyPatchAtPath(
       { [branchRootKey]: current },
@@ -238,6 +238,8 @@ export async function patchDocumentUuidOccurrence(occurrence, action) {
   }
 
   if (branchRootKey === "journalTarget") {
+    const current = `JournalEntry.${doc.entryId}` + (doc.pageId ? `.JournalEntryPage.${doc.pageId}` : "");
+    if (current !== occurrence.rawUuid) return false;
     if (action.mode === "replace" && action.newUuid) {
       const parts = action.newUuid.split(".");
       const update = {};
@@ -261,6 +263,7 @@ export async function patchDocumentUuidOccurrence(occurrence, action) {
     const nsClone = foundry.utils.deepClone(doc.flags?.[namespace]);
     if (nsClone === undefined) return false;
     const patchedNs = applyPatchAtPath(nsClone, segments.slice(2), occurrence, action);
+    if (patchedNs === nsClone) return false;
     if (!namespace.includes(".")) {
       await doc.update({ [`flags.==${namespace}`]: patchedNs });
     } else {
@@ -277,6 +280,7 @@ export async function patchDocumentUuidOccurrence(occurrence, action) {
         ? doc.system.toObject()
         : foundry.utils.deepClone(doc.system ?? {});
     const patchedSystem = applyPatchAtPath(rawSystem, segments.slice(1), occurrence, action);
+    if (patchedSystem === rawSystem) return false;
     const topKey = segments[1];
     if (topKey && !String(topKey).includes(".") && typeof doc.system?.[topKey] !== "undefined") {
       await doc.update({ [`system.==${topKey}`]: patchedSystem[topKey] });
@@ -291,6 +295,7 @@ export async function patchDocumentUuidOccurrence(occurrence, action) {
       ? doc.behaviors.map((b) => (typeof b.toObject === "function" ? b.toObject() : foundry.utils.deepClone(b)))
       : foundry.utils.deepClone(doc.behaviors ?? []);
     const patched = applyPatchAtPath(behaviors, segments.slice(1), occurrence, action);
+    if (patched === behaviors) return false;
     await doc.update({ "==behaviors": patched });
     return true;
   }
@@ -308,7 +313,13 @@ export async function batchPatchUuidOccurrences(operations, options = {}) {
   const onPatched = typeof options?.onPatched === "function" ? options.onPatched : null;
   const onProgress = typeof options?.onProgress === "function" ? options.onProgress : null;
   const signal = options?.signal;
-  const list = operations ?? [];
+  // Work backwards so deleting array entries or shortening links does not
+  // invalidate the positions of other selected references in the same field.
+  const position = ({ occurrence }) => {
+    const leaf = occurrence.pathSegments?.at(-1);
+    return typeof leaf === "number" ? leaf : occurrence.index ?? 0;
+  };
+  const list = (operations ?? []).toSorted((a, b) => position(b) - position(a));
   let updatedCount = 0;
   const frameState = { lastYieldAt: 0 };
   for (let i = 0; i < list.length; i += 1) {

@@ -1,151 +1,31 @@
 <main class="waifu-main">
   <div class="waifu-sr-only" role="status" aria-live="polite" data-waifu-status>{{statusMessage}}</div>
-
   {{> "modules/waifu/templates/partials/busy-overlay.hbs"}}
 
-  <nav
-    class="waifu-crumb-bar"
-    aria-label="{{localize 'WAIFU.Nav.BreadcrumbLabel'}}"
-    {{#unless isDrillDown}}hidden{{/unless}}
-  >
-    <div class="waifu-crumb-left">
-      <button type="button" class="waifu-btn is-sm" data-action="goHub">
-        <i class="fa-solid fa-arrow-left" aria-hidden="true"></i>
-        <span>{{localize "WAIFU.Nav.BackToHub"}}</span>
+  <nav class="waifu-pill-nav" role="tablist" aria-label="{{localize 'WAIFU.Nav.DomainSwitcher'}}">
+    {{#each drillPills}}
+      <button type="button" class="waifu-pill-tab" role="tab"
+        id="waifu-pill-{{id}}" aria-controls="waifu-panel-{{id}}"
+        data-action="selectTab" data-tab="{{id}}"
+        aria-selected="{{#if active}}true{{else}}false{{/if}}"
+        tabindex="{{#if active}}0{{else}}-1{{/if}}">
+        <i class="fa-solid fa-{{icon}}" aria-hidden="true"></i>
+        <span>{{shortLabel}}</span>
+        {{#if count}}<span class="waifu-pill-count">{{count}}</span>{{/if}}
       </button>
-      <div class="waifu-crumb-trail">
-        <button type="button" class="waifu-crumb-root" data-action="goHub">
-          {{localize "WAIFU.Nav.RootCrumb"}}
-        </button>
-        <span class="waifu-crumb-sep" aria-hidden="true">›</span>
-        <span class="waifu-crumb-active">{{activeDomainTitle}}</span>
-      </div>
-    </div>
-
-    <div class="waifu-pill-nav" role="tablist" aria-label="{{localize 'WAIFU.Nav.DomainSwitcher'}}">
-      {{#each drillPills}}
-        <button
-          type="button"
-          role="tab"
-          id="waifu-pill-{{this.id}}"
-          class="waifu-pill-tab"
-          data-action="selectTab"
-          data-tab="{{this.id}}"
-          aria-selected="{{#if this.active}}true{{else}}false{{/if}}"
-          tabindex="{{#if this.active}}0{{else}}-1{{/if}}"
-        >
-          <span>{{this.shortLabel}}</span>
-          {{#if this.hasCount}}
-            <span class="waifu-pill-count">• {{this.count}}</span>
-          {{/if}}
-        </button>
-      {{/each}}
-    </div>
+    {{/each}}
   </nav>
 
   <div class="waifu-panels">
-    <section
-      class="waifu-panel"
-      role="region"
-      id="waifu-panel-hub"
-      data-panel="hub"
-      {{#unless isHubActive}}hidden{{/unless}}
-    >
-      <div class="waifu-panel-inner">
-        {{> "modules/waifu/templates/partials/view-hub.hbs"}}
-      </div>
-    </section>
-
-    <section
-      class="waifu-panel"
-      role="tabpanel"
-      id="waifu-panel-health"
-      aria-labelledby="waifu-pill-health"
-      data-panel="health"
-      {{#unless isHealthActive}}hidden{{/unless}}
-    >
-      <div class="waifu-panel-inner">
-        {{> "modules/waifu/templates/partials/view-health.hbs"}}
-      </div>
-    </section>
-
-    <section
-      class="waifu-panel"
-      role="tabpanel"
-      id="waifu-panel-autofix"
-      aria-labelledby="waifu-pill-autofix"
-      data-panel="autofix"
-      {{#unless isAutofixActive}}hidden{{/unless}}
-    >
-      <div class="waifu-panel-inner">
-        {{> "modules/waifu/templates/partials/view-autofix.hbs"}}
-      </div>
-    </section>
-
-    <section
-      class="waifu-panel"
-      role="tabpanel"
-      id="waifu-panel-scenes"
-      aria-labelledby="waifu-pill-scenes"
-      data-panel="scenes"
-      {{#unless isScenesActive}}hidden{{/unless}}
-    >
-      <div class="waifu-panel-inner">
-        {{> "modules/waifu/templates/partials/view-scenes.hbs"}}
-      </div>
-    </section>
-
-    <section
-      class="waifu-panel"
-      role="tabpanel"
-      id="waifu-panel-uuids"
-      aria-labelledby="waifu-pill-uuids"
-      data-panel="uuids"
-      {{#unless isUuidsActive}}hidden{{/unless}}
-    >
-      <div class="waifu-panel-inner">
-        {{> "modules/waifu/templates/partials/view-uuids.hbs"}}
-      </div>
-    </section>
-
-    <section
-      class="waifu-panel"
-      role="tabpanel"
-      id="waifu-panel-storage"
-      aria-labelledby="waifu-pill-storage"
-      data-panel="storage"
-      {{#unless isStorageActive}}hidden{{/unless}}
-    >
-      <div class="waifu-panel-inner">
-        {{> "modules/waifu/templates/partials/view-storage.hbs"}}
-      </div>
-    </section>
-
-    <section
-      class="waifu-panel"
-      role="tabpanel"
-      id="waifu-panel-entities"
-      aria-labelledby="waifu-pill-entities"
-      data-panel="entities"
-      {{#unless isEntitiesActive}}hidden{{/unless}}
-    >
-      <div class="waifu-panel-inner">
-        {{> "modules/waifu/templates/partials/view-entities.hbs"}}
-      </div>
-    </section>
-
-    <section
-      class="waifu-panel"
-      role="tabpanel"
-      id="waifu-panel-report"
-      aria-labelledby="waifu-pill-report"
-      data-panel="report"
-      {{#unless isReportActive}}hidden{{/unless}}
-    >
-      <div class="waifu-panel-inner">
-        {{> "modules/waifu/templates/partials/view-report.hbs"}}
-      </div>
-    </section>
+    {{#each drillPills}}
+      <section class="waifu-panel" role="tabpanel" tabindex="0"
+        id="waifu-panel-{{id}}" aria-labelledby="waifu-pill-{{id}}"
+        data-panel="{{id}}" {{#unless active}}hidden{{/unless}}>
+        <div class="waifu-panel-inner">
+          {{#if active}}{{> (lookup this "template") @root}}{{/if}}
+        </div>
+      </section>
+    {{/each}}
   </div>
 
   {{> "modules/waifu/templates/partials/scene-drawer.hbs"}}

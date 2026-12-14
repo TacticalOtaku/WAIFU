@@ -1,28 +1,25 @@
-/* WAIFU: World Audit & Integrity — AIM "Nocturne & Parchment" Design Tokens.
-   Scoped strictly to .waifu-root (never :root). Supports Night (default) and Parchment themes,
-   6 accessible accents with 4.5:1+ contrast across all surfaces, single bi-script Onest typography,
-   and 3-tier motion discipline. */
+/* WAIFU — Obsidian and Warm Parchment. All tokens are scoped to module windows. */
 
 .waifu-root {
   color-scheme: dark;
 
   /* Four-step surface depth ladder */
-  --surface-0: #0e1016;
-  --surface-1: #151821;
-  --surface-2: #1c202c;
-  --surface-3: #252a38;
-  --line: rgb(255 255 255 / 0.08);
-  --line-strong: rgb(255 255 255 / 0.16);
+  --surface-0: #0b0d12;
+  --surface-1: #12151d;
+  --surface-2: #1a1e28;
+  --surface-3: #222633;
+  --line: rgb(242 236 224 / 0.11);
+  --line-strong: rgb(242 236 224 / 0.21);
   --scrim: rgb(5 6 10 / 0.58);
   --scroll-shadow: rgb(0 0 0 / 0.5);
 
   /* Ink & readable text */
-  --text: #f0ece1;
-  --text-2: #bfb9ab;
-  --text-3: #9e988c;
+  --text: #f0ede6;
+  --text-2: #c6c3bc;
+  --text-3: #a6a29a;
 
-  /* 6 AIM Brand Accents */
-  --acc-brass: #d8aa5f;
+  /* User accents */
+  --acc-brass: #e2b46a;
   --acc-embers: #e5784f;
   --acc-arcane: #a486ff;
   --acc-forest: #63c393;
@@ -62,8 +59,8 @@
   --s5: 24px;
   --r-xs: 4px;
   --r-sm: 6px;
-  --r-md: 10px;
-  --r-lg: 14px;
+  --r-md: 7px;
+  --r-lg: 9px;
   --r-xl: 20px;
   --r-pill: 99px;
 
@@ -75,11 +72,11 @@
 
   /* Unified bi-script typography (Onest Variable covers Latin + Cyrillic) */
   --font-ui: "Onest Variable", "Onest", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-display: var(--font-ui);
-  --font-num: var(--font-ui);
-  --font-mono: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+  --font-display: "WAIFU Unbounded", var(--font-ui);
+  --font-num: var(--font-mono);
+  --font-mono: "WAIFU JetBrains Mono", ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace;
 
-  --t-xs: 0.6875rem;
+  --t-xs: 0.71875rem;
   --t-sm: 0.75rem;
   --t-md: 0.78125rem;
   --t-base: 0.8125rem;
@@ -97,7 +94,7 @@
   --d-slow: 420ms;
 
   /* 3-tier top edge highlight + ambient drop shadow */
-  --shadow-card: 0 1px 0 rgb(255 255 255 / 0.045) inset, 0 2px 6px rgb(0 0 0 / 0.22);
+  --shadow-card: none;
   --shadow-1: 0 1px 0 rgb(255 255 255 / 0.05) inset, 0 8px 24px rgb(0 0 0 / 0.36);
   --shadow-lift: 0 1px 0 rgb(255 255 255 / 0.06) inset, 0 18px 40px rgb(0 0 0 / 0.52);
 }
@@ -105,18 +102,18 @@
 .waifu-root[data-theme="parchment"] {
   color-scheme: light;
 
-  --surface-0: #efe8d8;
-  --surface-1: #f8f4ea;
-  --surface-2: #e7decb;
-  --surface-3: #ddd1b8;
+  --surface-0: #f4efe6;
+  --surface-1: #faf7f1;
+  --surface-2: #ece6da;
+  --surface-3: #e4ddd0;
   --line: rgb(65 42 14 / 0.12);
   --line-strong: rgb(65 42 14 / 0.24);
   --scrim: rgb(40 28 12 / 0.32);
   --scroll-shadow: rgb(65 42 14 / 0.2);
 
-  --text: #1c160d;
+  --text: #1c1915;
   --text-2: #43392b;
-  --text-3: #5f5342;
+  --text-3: #564f46;
   --accent-ink: #fffaf0;
 
   --hp: #a1231c;

@@ -18,7 +18,7 @@
     <section class="waifu-card">
       <div class="waifu-card-head">
         <h3>{{localize "WAIFU.Charts.SceneResolution"}}</h3>
-        <span class="waifu-mono">{{thresholds.maxMegapixels}} MP limit</span>
+        <span class="waifu-mono">{{thresholds.maxMegapixels}} MP</span>
       </div>
       {{{charts.sceneResolutionBarsSvg}}}
     </section>
@@ -36,6 +36,7 @@
       placeholder="{{localize 'WAIFU.Scenes.SearchPlaceholder'}}"
       data-filter-input="scenes"
     >
+    <kbd aria-hidden="true">/</kbd>
   </div>
 
   <div class="waifu-toolbar-tools">
@@ -95,6 +96,7 @@
     >{{this.label}}</button>
   {{/each}}
 </div>
+{{> "modules/waifu/templates/partials/filter-status.hbs"}}
 
 {{#if sceneRows.length}}
   <div class="waifu-selection-bar" data-selection-bar="scenes" hidden>
@@ -219,7 +221,7 @@
                   title="{{this.name}}"
                   style="text-align:start;color:var(--text);font-size:inherit;"
                 >{{this.name}}</button>
-                <span class="waifu-mono">Levels: {{this.levelsCount}} • Tiles: {{this.tilesCount}}</span>
+                <span class="waifu-mono">{{localize "WAIFU.Stats.Levels"}} {{this.levelsCount}} · {{localize "WAIFU.Stats.Tiles"}} {{this.tilesCount}}</span>
               </div>
             </th>
             <td data-value="{{this.heavinessScore}}">
@@ -317,10 +319,10 @@
               <div class="waifu-cell-stack">
                 <strong>{{this.wallsCount}}</strong>
                 {{#if this.redundantWallIds.length}}
-                  <span class="waifu-badge is-warning">{{this.redundantWallIds.length}} dup/0</span>
+                  <span class="waifu-badge is-warning">{{localize "WAIFU.Scenes.RedundantWalls" count=this.redundantWallIds.length}}</span>
                 {{/if}}
                 {{#if this.nearDuplicateWallIds.length}}
-                  <span class="waifu-badge is-info">{{this.nearDuplicateWallIds.length}} ~dup</span>
+                  <span class="waifu-badge is-info">{{localize "WAIFU.Scenes.NearWalls" count=this.nearDuplicateWallIds.length}}</span>
                 {{/if}}
               </div>
             </td>

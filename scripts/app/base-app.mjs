@@ -80,6 +80,32 @@ export class WaifuBaseApp extends HandlebarsApplicationMixin(ApplicationV2) {
         : "full";
   }
 
+  _bindWorkspaceShortcuts(closeDrawer) {
+    const main = this.element.querySelector(".waifu-main");
+    if (!main || main.dataset.shortcutsBound) return;
+    main.dataset.shortcutsBound = "1";
+    main.addEventListener("keydown", (event) => {
+      if (this._busy || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (closeDrawer && main.querySelector(".waifu-drawer-backdrop")) {
+        if (event.key !== "Escape") return;
+        closeDrawer();
+      } else if (event.key === "/" && !event.target.closest("input, textarea, select, [contenteditable]")) {
+        const input = main.querySelector(":is([data-panel]:not([hidden]), .waifu-entity-scroll) input[type='search']");
+        if (!input) return;
+        input.focus();
+        input.select();
+      } else return;
+      event.preventDefault();
+      event.stopPropagation();
+    });
+  }
+
+  _selectionLabel(count, visible) {
+    return count > visible
+      ? this._t("WAIFU.Selection.IncludingHidden", { count, hidden: count - visible })
+      : this._t("WAIFU.Selection.Count", { count });
+  }
+
   _getBusyContext() {
     const pct = Math.max(0, Math.min(100, Math.round(Number(this._progressPercent) || 0)));
     const dashOffset = (BUSY_RING_CIRCUMFERENCE * (1 - pct / 100)).toFixed(2);

@@ -88,6 +88,7 @@ export class WaifuEntityAuditApp extends WaifuBaseApp {
   _onRender(context, options) {
     super._onRender(context, options);
     this._applyRootThemeAttributes();
+    this._bindWorkspaceShortcuts();
     this._entityAudit.bindDom();
   }
 

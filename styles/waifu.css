@@ -1,8 +1,9 @@
-/* WAIFU: World Audit & Integrity — Hub & Drill-Down Workspace Stylesheet
-   Grounded in AIM "Nocturne & Parchment": 6-Window Bento Hub -> In-Place Drill-Downs -> Level 2 Drawers/Modals. */
+/* Foundry window, audit workspace and report controls */
+.waifu-root [hidden] { display: none !important; }
 
 .waifu-root {
   box-sizing: border-box;
+  --button-focus-outline-color: var(--accent);
   color: var(--text);
   font-family: var(--font-ui);
   font-size: var(--t-base);
@@ -78,10 +79,56 @@
   font-size: var(--t-sm);
 }
 
-.waifu-root input[type="checkbox"] {
-  accent-color: var(--accent);
-  inline-size: 0.95rem;
-  block-size: 0.95rem;
+/* Foundry draws two font glyphs independently of the input's actual box. */
+.waifu-root input[type="checkbox"]::before,
+.waifu-root input[type="checkbox"]::after {
+  content: none;
+}
+
+.waifu-root input[type="checkbox"]:where(:not(.waifu-switch input)) {
+  appearance: none;
+  position: relative;
+  display: block;
+  flex: none;
+  box-sizing: border-box;
+  inline-size: 1rem;
+  block-size: 1rem;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--text-3);
+  border-radius: var(--r-xs);
+  background: var(--surface-0);
+  cursor: pointer;
+}
+
+.waifu-root input[type="checkbox"]:where(:not(.waifu-switch input)):is(:checked, :indeterminate) {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.waifu-root input[type="checkbox"]:where(:not(.waifu-switch input)):is(:checked, :indeterminate)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 80%;
+  height: 80%;
+  background: var(--accent-ink);
+  clip-path: polygon(0 50%, 14% 36%, 39% 61%, 85% 13%, 100% 27%, 39% 90%);
+}
+
+.waifu-root input[type="checkbox"]:indeterminate::after {
+  clip-path: inset(40% 6% round 1px);
+}
+
+.waifu-root input[type="checkbox"]:disabled:where(:not(.waifu-switch input)) {
+  opacity: 0.55;
+  cursor: default;
+}
+
+@media (forced-colors: active) {
+  .waifu-root input[type="checkbox"] { appearance: auto; }
+  .waifu-root input[type="checkbox"]:is(:checked, :indeterminate)::after { content: none; }
 }
 
 .waifu-window > .window-header,
@@ -115,7 +162,8 @@
   gap: 0;
   padding: 0;
   overflow: hidden;
-  background: var(--surface-0);
+  background: radial-gradient(ellipse at 50% 0, var(--surface-2), transparent 68%), var(--surface-0);
+  container: waifu / inline-size;
 }
 
 /* Unified DialogV2 styling */
@@ -188,10 +236,8 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--s3);
-  padding: var(--s3) var(--s4);
+  padding: var(--s4) 20px var(--s2);
   background: var(--surface-1);
-  border-block-end: 1px solid var(--line-strong);
-  box-shadow: var(--shadow-card);
   z-index: 5;
 }
 
@@ -211,9 +257,9 @@
   place-items: center;
   border-radius: var(--r-md);
   border: 1px solid var(--accent-line);
-  background: var(--accent-soft);
+  background: var(--surface-0);
   color: var(--accent);
-  font-size: 1.05rem;
+  font-size: 1.15rem;
 }
 
 .waifu-brand-text {
@@ -233,7 +279,7 @@
 .waifu-name {
   margin: 0;
   border: 0;
-  font: 600 var(--t-lg)/1.15 var(--font-display);
+  font: 650 1.14rem/1.35 var(--font-display);
   letter-spacing: -0.015em;
   color: var(--text);
   white-space: nowrap;
@@ -380,7 +426,7 @@
 .waifu-swatch[data-accent-val="frost"] { background: var(--acc-frost); }
 .waifu-swatch[data-accent-val="rose"] { background: var(--acc-rose); }
 
-/* ── Main Container & Level-1 Drill-Down Breadcrumb Bar ─────────────── */
+/* Workspace and persistent tab navigation */
 .waifu-main {
   position: relative;
   grid-area: main;
@@ -390,102 +436,45 @@
   min-block-size: 0;
 }
 
-.waifu-crumb-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s2) var(--s3);
-  padding: var(--s2) var(--s4);
-  background: var(--surface-1);
-  border-block-end: 1px solid var(--line);
-  z-index: 4;
-}
-
-.waifu-crumb-bar[hidden] {
-  display: none;
-}
-
-.waifu-crumb-left {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  min-inline-size: 0;
-}
-
-.waifu-crumb-trail {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--t-sm);
-  min-inline-size: 0;
-}
-
-.waifu-crumb-root {
-  border: 0;
-  padding: 2px 4px;
-  border-radius: var(--r-xs);
-  background: transparent;
-  color: var(--text-3);
-  font: 500 var(--t-sm) var(--font-ui);
-  cursor: pointer;
-}
-
-.waifu-crumb-root:hover {
-  color: var(--text);
-}
-
-.waifu-crumb-sep {
-  color: var(--text-3);
-}
-
-.waifu-crumb-active {
-  font-weight: 600;
-  color: var(--text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .waifu-pill-nav {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
+  gap: var(--s1);
+  align-items: stretch;
+  flex: none;
+  padding-inline: var(--s3);
+  overflow-x: auto;
+  scrollbar-width: thin;
+  border-block-end: 1px solid var(--line);
+  background: var(--surface-1);
 }
 
 .waifu-pill-tab {
   display: inline-flex;
+  flex: 1 0 auto;
+  justify-content: center;
   align-items: center;
-  gap: 5px;
-  min-block-size: var(--ctrl-sm);
+  gap: 7px;
+  min-block-size: 42px;
   padding: 0 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-pill);
-  background: var(--surface-2);
-  color: var(--text-2);
-  font: 500 var(--t-xs) var(--font-ui);
-  cursor: pointer;
   white-space: nowrap;
-  transition: color var(--d-fast), border-color var(--d-fast), background-color var(--d-fast);
+  font: 500 var(--t-sm) var(--font-ui);
+  color: var(--text-3);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  border-block-end: 2px solid transparent;
+  transition: color var(--d-fast), background-color var(--d-fast);
 }
-
-.waifu-pill-tab:hover {
-  color: var(--text);
-  border-color: var(--line-strong);
-  background: var(--surface-3);
-}
-
-.waifu-pill-tab[aria-selected="true"] {
-  color: var(--accent);
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-  font-weight: 600;
-}
-
+.waifu-root .waifu-pill-tab:focus { box-shadow: none; outline: none; }
+.waifu-pill-tab:hover { color: var(--text); background: var(--line); }
+.waifu-pill-tab[aria-selected="true"] { color: var(--accent); border-color: currentColor; }
+.waifu-root .waifu-pill-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
 .waifu-pill-count {
-  font-variant-numeric: tabular-nums;
-  opacity: 0.9;
+  padding: 1px 5px;
+  border-radius: var(--r-xs);
+  color: var(--text);
+  background: var(--line);
+  font: 500 var(--t-xs) var(--font-num);
 }
 
 /* ── View Panels ────────────────────────────────────────────────────── */
@@ -498,6 +487,7 @@
 
 .waifu-panel {
   grid-area: 1 / 1;
+  min-inline-size: 0;
   min-block-size: 0;
   overflow: auto;
   scrollbar-gutter: stable;
@@ -510,64 +500,126 @@
 
 .waifu-panel-inner {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--s4);
   padding: var(--s4);
 }
 
-/* ── Level 0 Central Hub: 6-Window Bento Grid ───────────────────────── */
+/* Overview */
 .waifu-hub-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--s4);
-  align-items: stretch;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: var(--s3);
 }
 
 .waifu-subwin {
-  position: relative;
+  grid-column: span 3;
   display: flex;
   flex-direction: column;
+  min-inline-size: 0;
   gap: var(--s3);
-  padding: var(--s4);
+  padding: var(--s4) 18px;
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
   background: var(--surface-1);
-  box-shadow: var(--shadow-card);
   cursor: pointer;
-  transition: border-color var(--d-fast), transform var(--d-fast) var(--ease-snap), background-color var(--d-fast);
+  transition: border-color var(--d-fast);
 }
 
-.waifu-subwin.is-wide {
-  grid-column: 1 / -1;
-}
-
-.waifu-subwin::before {
-  content: "";
-  position: absolute;
-  inset-block-start: 0;
-  inset-inline: var(--s3);
-  block-size: 2px;
-  border-radius: 0 0 2px 2px;
-  background: transparent;
-  opacity: 0.9;
-}
-
-.waifu-subwin[data-tone="critical"]::before { background: var(--hp); }
-.waifu-subwin[data-tone="warning"]::before { background: var(--warn); }
-.waifu-subwin[data-tone="ok"]::before { background: var(--heal); }
-.waifu-subwin[data-tone="info"]::before { background: var(--temp); }
-.waifu-subwin[data-tone="arcane"]::before { background: var(--arcane); }
-
-.waifu-subwin:hover {
-  border-color: var(--accent-line);
-  transform: translateY(-2px);
-}
-
-.waifu-subwin-head {
+.waifu-subwin:hover { border-color: var(--accent-line); }
+.waifu-data-card { grid-column: span 2; }
+.waifu-root button.waifu-domain {
   display: flex;
-  align-items: flex-start;
+  inline-size: 100%;
+  min-block-size: 22px;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--s2);
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: var(--text);
+  font: 600 var(--t-title)/1.35 var(--font-display);
+  letter-spacing: -.025em;
+  text-align: start;
+  box-shadow: none;
+}
+.waifu-domain i { font-size: var(--t-sm); color: var(--text-3); }
+.waifu-subwin:hover .waifu-domain i { color: var(--accent); }
+.waifu-subwin footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: var(--s2);
+  padding-block-start: 10px;
+  border-block-start: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: var(--t-sm);
+  margin-block-start: auto;
 }
+.waifu-subwin .waifu-link-btn { min-block-size: 24px; }
+.waifu-health {
+  background: radial-gradient(ellipse at 0 0, color-mix(in srgb, var(--accent) 8%, transparent), transparent 70%), var(--surface-1);
+}
+.waifu-health-body {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  gap: var(--s3);
+}
+.waifu-health-data { flex: 1; display: grid; gap: var(--s3); }
+.waifu-totals {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  font-size: var(--t-sm);
+  color: var(--text-2);
+}
+.waifu-totals b, .waifu-summary-value strong {
+  display: block;
+  font: 550 1.5rem/1.35 var(--font-display);
+  letter-spacing: -.04em;
+  color: var(--text);
+}
+.waifu-root .waifu-totals b.is-critical { color: var(--hp); }
+.waifu-root .waifu-totals b.is-warning { color: var(--warn); }
+.waifu-summary-value {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px var(--s2);
+  align-items: baseline;
+  color: var(--text-2);
+  font-size: var(--t-sm);
+}
+.waifu-subwin .waifu-segbar { block-size: 5px; }
+.waifu-subwin .waifu-mini-rows { gap: 4px; align-content: center; flex: 1; }
+.waifu-subwin .waifu-mini-row {
+  border: 0;
+  background: none;
+  padding: 2px 0;
+  font-size: var(--t-base);
+}
+.waifu-subwin .waifu-mini-row-title {
+  color: var(--text);
+  font: 500 var(--t-base)/1.4 var(--font-ui);
+  display: block;
+  text-align: start;
+  min-inline-size: 0;
+}
+.waifu-subwin .waifu-mini-metric { font-weight: 500; }
+.waifu-data-card .waifu-mini-rows { min-block-size: 58px; }
+.waifu-shortcut {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.waifu-shortcut > div:first-child { flex: 1 1 200px; }
+.waifu-root .waifu-shortcut .waifu-domain { justify-content: start; }
+.waifu-shortcut .waifu-subwin-sub { display: block; margin-block-start: var(--s1); }
+.waifu-subwin > h2, .waifu-shortcut h2 { line-height: 1; }
 
 .waifu-subwin-titlegroup {
   display: flex;
@@ -638,62 +690,6 @@
   line-height: 1.3;
 }
 
-.waifu-subwin-body {
-  flex: 1 1 auto;
-  display: flex;
-  flex-direction: column;
-  gap: var(--s2);
-  min-inline-size: 0;
-}
-
-.waifu-subwin-footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s2);
-  padding-block-start: var(--s2);
-  border-block-start: 1px solid var(--line);
-  font-size: var(--t-xs);
-  color: var(--text-3);
-}
-
-/* Sub-Window 1 Telemetry Inner Split */
-.waifu-w1-grid {
-  flex: 1 1 auto;
-  display: grid;
-  grid-template-columns: 146px minmax(0, 1fr);
-  gap: var(--s3);
-  align-items: stretch;
-}
-
-.waifu-w1-gaugebox {
-  display: grid;
-  place-items: center;
-  align-content: center;
-  gap: 4px;
-  padding: var(--s3) var(--s2);
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: var(--surface-2);
-}
-
-.waifu-w1-right {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s3);
-  min-inline-size: 0;
-}
-
-.waifu-w1-pen-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--s2);
-  font-size: var(--t-xs);
-  color: var(--text-2);
-}
-
 .waifu-w1-sparkbox {
   flex: 1 1 auto;
   display: grid;
@@ -704,56 +700,10 @@
   background: var(--surface-2);
 }
 
-.waifu-w1-spark-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s1) var(--s2);
-  font-size: var(--t-xs);
-  color: var(--text-2);
-}
-
 .waifu-spark-svg {
   inline-size: 100%;
   block-size: auto;
   max-block-size: 56px;
-}
-
-/* Sub-Window KPI Line + Compact Rows */
-.waifu-kpi-line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--s2);
-}
-
-.waifu-kpi-main {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 7px;
-}
-
-.waifu-kpi-num {
-  font: 700 var(--t-kpi)/1.1 var(--font-num);
-  font-variant-numeric: tabular-nums;
-  color: var(--text);
-}
-
-.waifu-kpi-num.is-warn { color: var(--warn); }
-.waifu-kpi-num.is-critical { color: var(--hp); }
-.waifu-kpi-num.is-ok { color: var(--heal); }
-
-.waifu-kpi-unit {
-  font-size: var(--t-xs);
-  color: var(--text-2);
-}
-
-.waifu-kpi-right {
-  font: 600 var(--t-xs) var(--font-num);
-  font-variant-numeric: tabular-nums;
-  color: var(--text-2);
 }
 
 .waifu-mini-rows {
@@ -808,79 +758,26 @@
 .waifu-mini-metric.is-info { color: var(--temp); }
 .waifu-mini-metric.is-ok { color: var(--heal); }
 
-.waifu-mini-tiles {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--s2);
+@container waifu (max-width: 1010px) {
+  .waifu-hub-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .waifu-subwin { grid-column: span 1; }
+  .waifu-health { grid-column: 1 / -1; }
+  .waifu-totals { justify-content: start; gap: var(--s4); }
+  .waifu-pill-tab { padding-inline: var(--s2); }
+  .waifu-pill-tab i { display: none; }
 }
-
-.waifu-mini-tile {
-  display: grid;
-  gap: 4px;
-  padding: 9px 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: var(--surface-2);
-}
-
-.waifu-mini-tile span {
-  font-size: var(--t-xs);
-  color: var(--text-3);
-}
-
-.waifu-mini-tile b {
-  font: 600 var(--t-sm)/1.2 var(--font-num);
-  font-variant-numeric: tabular-nums;
-  color: var(--text);
-}
-
-.waifu-export-strip {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
-}
-
-/* Compact Hub Cards for Narrow Widths (<860px) */
-.waifu-hub-compact-list {
-  display: none;
-  gap: var(--s2);
-}
-
-.waifu-narrow-card {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s3);
-  width: 100%;
-  padding: var(--s3) var(--s4);
-  border: 1px solid var(--line);
-  border-radius: var(--r-lg);
-  background: var(--surface-1);
-  box-shadow: var(--shadow-card);
-  text-align: start;
-  cursor: pointer;
-}
-
-.waifu-narrow-card[data-tone="warning"] { border-color: var(--warn-line); }
-.waifu-narrow-card[data-tone="ok"] { border-color: var(--heal-line); }
-.waifu-narrow-card[data-tone="critical"] { border-color: var(--hp-line); }
-
-.waifu-narrow-card:hover {
-  border-color: var(--accent-line);
-  background: var(--surface-2);
-}
-
-.waifu-window[data-layout="narrow"] .waifu-hub-grid { display: none; }
-.waifu-window[data-layout="narrow"] .waifu-hub-compact-list { display: grid; }
-.waifu-window[data-layout="narrow"] .waifu-drill-grid,
-.waifu-window[data-layout="narrow"] .waifu-studio-grid {
-  grid-template-columns: minmax(0, 1fr);
-}
-.waifu-window[data-layout="narrow"] .waifu-crumb-bar { padding: var(--s2) var(--s3); }
-.waifu-window[data-layout="narrow"] .waifu-pill-nav {
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  padding-block-end: 2px;
+@container waifu (max-width: 740px) {
+  .waifu-hub-grid { grid-template-columns: minmax(0, 1fr); }
+  .waifu-panel-inner, .waifu-subwin, .waifu-masthead { padding: var(--s3); }
+  .waifu-masthead-actions { max-inline-size: 100%; }
+  .waifu-health-body { flex-wrap: wrap; }
+  .waifu-health-body .waifu-gauge-svg { inline-size: 100px; block-size: auto; }
+  .waifu-totals { gap: 6px var(--s3); }
+  .waifu-totals b { font-size: 1.2rem; }
+  .waifu-window .waifu-btn { white-space: normal; }
+  .waifu-masthead { position: relative; }
+  .waifu-menu-wrap { position: static; }
+  .waifu-menu { inset-inline-end: var(--s3); inset-block-start: 100%; }
 }
 
 /* ── Level 1 Drill-Down Grid Layouts ────────────────────────────────── */
@@ -902,10 +799,14 @@
   align-items: stretch;
 }
 
+@container waifu (max-width: 860px) {
+  .waifu-drill-grid, .waifu-studio-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
 .waifu-chart-grid,
 .waifu-analytics-strip {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
   gap: var(--s4);
   align-items: start;
 }
@@ -921,6 +822,8 @@
   box-shadow: var(--shadow-card);
   min-inline-size: 0;
 }
+
+.waifu-card h3 { font: 550 var(--t-md)/1.4 var(--font-display); }
 
 .waifu-card > h3,
 .waifu-card-head {
@@ -1085,9 +988,10 @@
 
 .waifu-switch input {
   position: absolute;
+  inset: 0;
   opacity: 0;
-  inline-size: 38px;
-  block-size: 22px;
+  inline-size: 100%;
+  block-size: 100%;
   margin: 0;
   cursor: pointer;
 }
@@ -1358,8 +1262,8 @@
   white-space: nowrap;
 }
 
-.waifu-badge.is-critical { border-color: var(--hp-line); background: var(--hp-soft); color: var(--hp); }
-.waifu-badge.is-warning { border-color: var(--warn-line); background: var(--warn-soft); color: var(--warn); }
+.waifu-badge.is-danger, .waifu-badge.is-critical { border-color: var(--hp-line); background: var(--hp-soft); color: var(--hp); }
+.waifu-badge.is-warn, .waifu-badge.is-warning { border-color: var(--warn-line); background: var(--warn-soft); color: var(--warn); }
 .waifu-badge.is-info { border-color: var(--temp-line); background: var(--temp-soft); color: var(--temp); }
 .waifu-badge.is-ok { border-color: var(--heal-line); background: var(--heal-soft); color: var(--heal); }
 .waifu-badge.is-arcane { border-color: var(--arcane-line); background: var(--arcane-soft); color: var(--arcane); }
@@ -1401,6 +1305,18 @@
   background: var(--surface-3);
   transform: translateY(-1px);
 }
+
+.waifu-btn.is-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 84%, var(--text));
+  color: var(--accent-ink);
+}
+.waifu-masthead .waifu-btn.is-primary:not(:disabled) {
+  color: var(--surface-0);
+  background: var(--text);
+  border-color: var(--text);
+}
+.waifu-masthead .waifu-btn.is-primary:hover:not(:disabled) { background: var(--text-2); }
+.waifu-masthead-actions .waifu-btn.is-sm { min-block-size: var(--ctrl-h); font-size: var(--t-sm); }
 
 .waifu-btn:active:not(:disabled) { transform: translateY(0) scale(0.97); }
 .waifu-btn:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -1460,6 +1376,10 @@
   margin-inline-start: auto;
 }
 
+.waifu-toolbar-tools :is(.waifu-btn.is-sm, .waifu-check-pill) {
+  min-block-size: var(--ctrl-h);
+}
+
 .waifu-search {
   flex: 1 1 220px;
   display: flex;
@@ -1475,10 +1395,11 @@
 
 .waifu-search:focus-within { border-color: var(--accent-line); }
 
-.waifu-search input {
+.waifu-root .waifu-search input[type="search"] {
   flex: 1;
   min-inline-size: 0;
-  min-block-size: 1.75rem;
+  min-block-size: 0;
+  block-size: calc(var(--ctrl-h) - 2px);
   padding: 0.15rem 0;
   border: 0;
   background: none;
@@ -1487,9 +1408,20 @@
   box-shadow: none;
 }
 
-.waifu-search input:focus { outline: none; }
+.waifu-search kbd {
+  background: transparent;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-xs);
+  color: var(--text-3);
+  padding: 1px 5px;
+  font: var(--t-xs) var(--font-mono);
+  box-shadow: none;
+}
+.waifu-search:focus-within kbd { visibility: hidden; }
+.waifu-root .waifu-search input:focus { outline: none; box-shadow: none; }
 
 .waifu-filters,
+.waifu-chip-row,
 .waifu-mode-switch {
   display: flex;
   flex-wrap: wrap;
@@ -1511,6 +1443,15 @@
   transition: border-color var(--d-fast), color var(--d-fast), background-color var(--d-fast);
 }
 
+.waifu-filter-status {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  font-size: var(--t-sm);
+  color: var(--text-2);
+  margin-block: -6px;
+}
+.waifu-chip.is-active,
 .waifu-chip[aria-pressed="true"] {
   color: var(--accent);
   border-color: var(--accent-line);
@@ -1532,6 +1473,8 @@
 }
 
 .waifu-table {
+  margin: 0;
+  background: var(--surface-1);
   inline-size: 100%;
   min-inline-size: 640px;
   border-collapse: separate;
@@ -1599,6 +1542,8 @@
 .waifu-table thead th[aria-sort] .waifu-sort-icon { opacity: 1; color: var(--accent); }
 .waifu-table thead th[aria-sort="descending"] .waifu-sort-icon { transform: rotate(180deg); }
 
+.waifu-table tbody tr:nth-child(even) { background: color-mix(in srgb, var(--text) 3%, transparent); }
+.waifu-table tbody tr:nth-child(odd) { background: transparent; }
 .waifu-table tbody tr { transition: background-color var(--d-fast); }
 .waifu-table tbody tr:hover { background: color-mix(in oklab, var(--accent) 5%, transparent); }
 .waifu-table tbody tr[hidden] { display: none; }
@@ -1617,6 +1562,10 @@
   padding: 8px 6px;
   text-align: center;
   vertical-align: middle;
+}
+
+.waifu-root .waifu-col-check input[type="checkbox"] {
+  margin-inline: auto;
 }
 
 .waifu-table.has-check-col thead th.waifu-col-check {
@@ -1646,7 +1595,7 @@
   inset-inline-start: 38px;
 }
 
-.waifu-table tbody tr.is-selected {
+.waifu-root .waifu-table tbody tr.is-selected {
   background: color-mix(in oklab, var(--accent) 8%, transparent);
 }
 
@@ -1691,6 +1640,8 @@
   gap: 5px;
   min-inline-size: 0;
 }
+
+.waifu-cell-stack > .waifu-badge { justify-self: start; }
 
 .waifu-ellipsis {
   display: block;
@@ -2012,12 +1963,7 @@
   text-overflow: ellipsis;
 }
 
-.waifu-masthead-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  flex: none;
-}
+.waifu-entity-app .waifu-masthead-actions { gap: var(--s2); }
 
 .waifu-entity-main {
   flex: 1 1 auto;
@@ -2029,6 +1975,36 @@
   overflow: auto;
   padding: var(--s4);
 }
+
+.waifu-entity-view > .waifu-empty h3 {
+  font: 550 var(--t-lg)/1.45 var(--font-display);
+  margin-block: var(--s2);
+}
+.waifu-entity-view .waifu-section-sub { color: var(--text-2); font-size: var(--t-sm); }
+.waifu-section-actions, .waifu-selection-actions, .waifu-filterbar {
+  display: flex;
+  gap: var(--s2);
+  align-items: center;
+  flex-wrap: wrap;
+}
+.waifu-kpi-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: var(--s2);
+}
+.waifu-kpi {
+  display: grid;
+  gap: var(--s1);
+  padding: var(--s3);
+  border-radius: var(--r-lg);
+  border: 1px solid var(--line);
+  background: var(--surface-1);
+}
+.waifu-kpi-label { font-weight: 600; }
+.waifu-kpi-value { font: 550 var(--t-lg) var(--font-display); }
+.waifu-kpi.is-danger .waifu-kpi-value, .waifu-ibtn.is-danger { color: var(--hp); }
+.waifu-kpi.is-warn .waifu-kpi-value { color: var(--warn); }
+.waifu-kpi-hint, .waifu-cell-sub { font-size: var(--t-xs); color: var(--text-3); }
 
 .waifu-entity-view {
   display: flex;
@@ -2254,11 +2230,11 @@
   border-radius: var(--r-sm);
   background: var(--surface-1);
   color: var(--text-2);
-  font: 500 var(--t-xs) var(--font-ui);
+  font: 500 var(--t-xs)/1.3 var(--font-ui);
   cursor: pointer;
 }
 
-.waifu-check-pill input { margin: 0; }
+.waifu-check-pill:has(input:enabled):hover { border-color: var(--accent-line); }
 
 .waifu-confirm-preview {
   margin: 8px 0 0;

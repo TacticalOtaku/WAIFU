@@ -4,6 +4,7 @@ import {
   applyPatchAtPath,
   auditUuidReferences,
   collectUuidOccurrences,
+  extractUuidReferencesFromText,
   findUuidCandidates,
   parseFoundryUuid,
   patchStringUuidReference,
@@ -350,4 +351,50 @@ test("extractJournalAnchors, missing-anchor detection, catalog search, and label
     { mode: "replace", newUuid: "Actor.new" }
   );
   assert.equal(patchedMacro, 'await fromUuid("Actor.new");');
+});
+
+test("repeated labels share one ranking per document type and audit", async () => {
+  const page = {
+    id: "p1", uuid: "JournalEntry.j1.JournalEntryPage.p1", name: "Notes",
+    text: { content: "@UUID[Actor.old1]{Hero} @UUID[Actor.old2]{HERO} @UUID[Item.old3]{Hero}" }
+  };
+  const world = { journals: [{ id: "j1", uuid: "JournalEntry.j1", name: "Journal", pages: [page] }] };
+  let reads = 0;
+  const hooks = {
+    get catalog() {
+      reads += 1;
+      return ["Actor", "Item"].map((docType) => ({ docType, uuid: docType + ".new", name: "Hero" }));
+    },
+    resolveUuid: async () => false
+  };
+  const report = await auditUuidReferences(world, hooks);
+  assert.equal(reads, 2);
+  assert.equal(report.brokenCount, 3);
+  for (const row of report.items) assert.equal(row.bestCandidate.uuid, row.targetDocType + ".new");
+  hooks.resolveUuid = async () => true;
+  await auditUuidReferences(world, hooks);
+  assert.equal(reads, 2, "valid links should never build the replacement catalog");
+  hooks.signal = AbortSignal.abort();
+  await assert.rejects(auditUuidReferences(world, hooks), { name: "AbortError" });
+});
+
+test("editing one UUID preserves other occurrences, custom labels and changed fields", () => {
+  const replace = { mode: "replace", newUuid: "Actor.new", newLabel: "New" };
+  for (const [token, updated] of [
+    ["@UUID[Actor.old]{Old}", "@UUID[Actor.new]{New}"],
+    ['<a data-uuid="Actor.old"><i></i>Old</a>', '<a data-uuid="Actor.new"><i></i>New</a>'],
+    ['fromUuid("Actor.old")', 'fromUuid("Actor.new")']
+  ]) {
+    const text = token + " and " + token;
+    const [, ref] = extractUuidReferencesFromText(text, { allowFromUuidCall: true });
+    assert.equal(patchStringUuidReference(text, ref, replace), token + " and " + updated);
+    assert.equal(patchStringUuidReference("shifted " + text, ref, replace), "shifted " + text);
+  }
+  const text = "@UUID[Actor.old]{A} then @UUID[Actor.old]{B}";
+  const [first, second] = extractUuidReferencesFromText(text);
+  assert.equal(patchStringUuidReference(text, second, { mode: "unlink" }), "@UUID[Actor.old]{A} then B");
+  const changed = text.replace("{A}", "{Revised}");
+  assert.equal(patchStringUuidReference(changed, first, replace), changed);
+  const links = ["Actor.other"];
+  assert.equal(applyPatchAtPath(links, [0], { syntax: "bare-uuid", rawUuid: "Actor.old" }, { mode: "unlink" }), links);
 });

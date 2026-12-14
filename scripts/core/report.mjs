@@ -1,7 +1,15 @@
 import { ACCENT_OPTIONS, THEME_OPTIONS } from "../constants.mjs";
-import { buildReportCharts } from "./charts.mjs";
-import { buildReportStatistics, compareAuditReports } from "./statistics.mjs";
+import { buildReportCharts, getChartLabels } from "./charts.mjs";
+import { buildReportStatistics, compareAuditReports, computeScoreBreakdown } from "./statistics.mjs";
 import { escapeHtml, formatBytes } from "./utils.mjs";
+
+function formatExtraPenalties(scoreBreakdown, ru) {
+  const { domains } = getChartLabels(ru ? "ru" : "en");
+  return scoreBreakdown.categories
+    .filter(({ id }) => id === "chat" || id === "brokenMedia")
+    .map(({ id, penalty }) => `${domains[id]} −${penalty}`)
+    .join(" · ");
+}
 
 /**
  * Compute overall world health score (0-100) and prioritized auto-fix recommendations.
@@ -11,20 +19,7 @@ import { escapeHtml, formatBytes } from "./utils.mjs";
 export function buildAuditSummary(sections) {
   const { scenes, uuids, settings, flags, extras } = sections;
 
-  let penalty = 0;
-  penalty += scenes.criticalCount * 14 + scenes.warningCount * 5;
-  penalty += Math.min(25, scenes.pngAssetsCount * 3);
-  penalty += Math.min(35, uuids.brokenCount * 3);
-  penalty += Math.min(18, settings.bloatedCount * 4 + settings.orphanedCount * 2);
-  penalty += Math.min(20, flags.orphanedNamespacesCount * 4 + flags.bloatedEntriesCount * 3);
-  if (extras?.brokenMediaCount > 0) {
-    penalty += Math.min(12, extras.brokenMediaCount * 2);
-  }
-  if (extras?.chatBloated) {
-    penalty += extras.chatSeverity === "critical" ? 6 : 3;
-  }
-
-  const healthScore = Math.max(0, Math.min(100, Math.round(100 - penalty)));
+  const { healthScore } = computeScoreBreakdown({ scenes, uuids, settings, flags, extras });
   let healthState = "healthy";
   if (healthScore < 60) healthState = "critical";
   else if (healthScore < 85) healthState = "warning";
@@ -340,6 +335,9 @@ export function formatReportMarkdown(report, lang = "en") {
     );
   }
   lines.push("");
+
+  const extraPenalties = formatExtraPenalties(scoreBreakdown, ru);
+  if (extraPenalties) lines.push(extraPenalties, "");
 
   // Section 1: Scenes & Media
   lines.push(ru ? "## 1. Тяжёлые сцены и медиа-ресурсы" : "## 1. Heavy Scenes & Media");
@@ -1290,6 +1288,7 @@ export function formatReportJournalHtml(report, lang = "en") {
   const mapCatKey = { scenes: "scenes", assets: "media", uuids: "uuids", settings: "settings", flags: "flags" };
   const penaltyByCat = Object.fromEntries(scoreBreakdown.categories.map((c) => [c.id, c.penalty]));
 
+  const extraPenalties = formatExtraPenalties(scoreBreakdown, ru);
   const summaryRows = stats.domainMatrix
     .map((row) => {
       const issues = row.critical + row.warning;
@@ -1345,6 +1344,7 @@ export function formatReportJournalHtml(report, lang = "en") {
     `<p><strong>${escapeHtml(ru ? "Индекс здоровья" : "Health Score")}:</strong> ${summary.healthScore ?? 100}% • <strong>${escapeHtml(ru ? "Система" : "System")}:</strong> ${escapeHtml(`${meta.systemId ?? ""} ${meta.systemVersion ?? ""}`)} • <strong>${escapeHtml(ru ? "Дата" : "Date")}:</strong> ${escapeHtml(report?.generatedAt ?? "")}</p>`,
     `<h2>${escapeHtml(ru ? "Сводная статистика по доменам" : "Domain Summary Statistics")}</h2>`,
     `<table><thead><tr><th>${escapeHtml(ru ? "Домен" : "Domain")}</th><th>${escapeHtml(ru ? "Всего" : "Total")}</th><th>${escapeHtml(ru ? "Проблем" : "Issues")}</th><th>${escapeHtml(ru ? "Штраф" : "Penalty")}</th><th>${escapeHtml(ru ? "Норма" : "Healthy")}</th></tr></thead><tbody>${summaryRows}</tbody></table>`,
+    extraPenalties ? `<p>${escapeHtml(extraPenalties)}</p>` : "",
     `<h2>${escapeHtml(ru ? "Сцены и метрики" : "Scenes & Metrics")} (${scenes.heavyScenesCount ?? 0}/${scenes.totalScenes ?? 0})</h2>`,
     `<p>${escapeHtml(ru ? "Форматы текстур" : "Texture Formats")}: WebP ${sceneStats.assetFormats.webp}, PNG ${sceneStats.assetFormats.png}, ${escapeHtml(ru ? "Прочий растр" : "Other Raster")} ${sceneStats.assetFormats.otherRaster}, ${escapeHtml(ru ? "Видео" : "Video")} ${sceneStats.assetFormats.video}.</p>`,
     sceneStats.totalScenes > 0

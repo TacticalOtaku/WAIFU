@@ -1,5 +1,5 @@
 import { ACCENT_OPTIONS, MODULE_ID, SEVERITY_ORDER, THEME_OPTIONS } from "../constants.mjs";
-import { buildReportCharts } from "../core/charts.mjs";
+import { buildReportCharts, renderCompactBarHtml } from "../core/charts.mjs";
 import {
   compareAuditReports,
   formatReportHtml,
@@ -60,7 +60,7 @@ import { EntityAuditController } from "./entity-audit-controller.mjs";
 
 const TEXT_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
-function formatScanTimestamp(isoString) {
+function formatScanTimestamp(isoString, lang) {
   if (!isoString) return "";
   const date = new Date(isoString);
   if (Number.isNaN(date.getTime())) return String(isoString);
@@ -70,14 +70,45 @@ function formatScanTimestamp(isoString) {
     date.getMonth() === now.getMonth() &&
     date.getDate() === now.getDate();
   return sameDay
-    ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
-    : date.toLocaleString([], {
+    ? date.toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+    : date.toLocaleString(lang, {
         year: "numeric",
         month: "2-digit",
         day: "2-digit",
         hour: "2-digit",
         minute: "2-digit"
       });
+}
+
+// A macro call can be redirected, but has no visible link text to keep.
+const canUnlink = (item) => item.syntax !== "from-uuid";
+const isUnmatchedLink = (item) => !item.bestCandidate && canUnlink(item);
+
+const THRESHOLD_UNITS = {
+  maxAssetBytes: ["maxAssetMb", 1024 * 1024],
+  maxSettingBytes: ["maxSettingKb", 1024],
+  maxFlagBytes: ["maxFlagKb", 1024]
+};
+
+// Both editors use the same setting names and unit conversions. Only persist
+// actual edits so a rounded display value cannot overwrite an exact byte limit.
+function readThresholdEdits(getField) {
+  const values = {};
+  for (const [key, current] of Object.entries(readThresholdSettings())) {
+    const [name, scale] = THRESHOLD_UNITS[key] ?? [key, 1];
+    const field = getField(name);
+    if (!field) continue;
+    if (typeof current === "boolean") {
+      if (field.checked !== field.defaultChecked && field.checked !== current) values[key] = field.checked;
+      continue;
+    }
+    if (field.value === field.defaultValue && !field.validity.badInput) continue;
+    if (!field.reportValidity()) return null;
+    if (!field.value) continue;
+    const value = field.valueAsNumber * scale;
+    if (Number.isFinite(value) && value !== current) values[key] = value;
+  }
+  return values;
 }
 
 /**
@@ -97,6 +128,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
     this._reportRevision = 0;
     this._previewCache = new Map();
     this._previewRenderSeq = 0;
+    this._tabSeq = 0;
     this._updateUuidLabel = false;
     this._appearanceOpen = false;
     this._filters = {
@@ -117,7 +149,6 @@ export class WaifuAuditApp extends WaifuBaseApp {
     this._initialAuditScheduled = false;
     this._sortState = {};
     this._scrollState = {};
-    this._resizeObserver = null;
     this._docClickListener = null;
     this._entityAudit = new EntityAuditController(this, {
       getContainer: () => this.element?.querySelector('[data-panel="entities"]') ?? null,
@@ -146,7 +177,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
       runAudit: WaifuAuditApp.#onRunAudit,
       selectTab: WaifuAuditApp.#onSelectTab,
       drillDown: WaifuAuditApp.#onDrillDown,
-      goHub: WaifuAuditApp.#onGoHub,
+      resetFilters: WaifuAuditApp.#onResetFilters,
       openSceneDrawer: WaifuAuditApp.#onOpenSceneDrawer,
       closeSceneDrawer: WaifuAuditApp.#onCloseSceneDrawer,
       closeDrawerBackdrop: WaifuAuditApp.#onCloseDrawerBackdrop,
@@ -160,9 +191,9 @@ export class WaifuAuditApp extends WaifuBaseApp {
       setTheme: WaifuAuditApp.#onSetTheme,
       setAccent: WaifuAuditApp.#onSetAccent,
       openModuleSettings: WaifuAuditApp.#onOpenModuleSettings,
-      setSceneFilter: WaifuAuditApp.#onSetSceneFilter,
-      setUuidFilter: WaifuAuditApp.#onSetUuidFilter,
-      setStorageFilter: WaifuAuditApp.#onSetStorageFilter,
+      setSceneFilter: WaifuAuditApp.#onSetFilter,
+      setUuidFilter: WaifuAuditApp.#onSetFilter,
+      setStorageFilter: WaifuAuditApp.#onSetFilter,
       sortTable: WaifuAuditApp.#onSortTable,
       convertSingleAsset: WaifuAuditApp.#onConvertSingleAsset,
       batchConvertWebp: WaifuAuditApp.#onBatchConvertWebp,
@@ -234,13 +265,19 @@ export class WaifuAuditApp extends WaifuBaseApp {
   static openWindow(initialReport = null) {
     const existing = foundry.applications.instances.get(WaifuAuditApp.DEFAULT_OPTIONS.id);
     if (existing) {
-      if (initialReport) existing._report = initialReport;
-      else if (!existing._report) existing._report = readLastAuditReport();
+      const next = initialReport ?? existing._report ?? readLastAuditReport();
+      if (next !== existing._report || initialReport) {
+        existing._report = next;
+        existing._customComparison = null;
+        existing._drawerSceneId = null;
+        existing._autofixQueueStamp = null;
+        existing.#clearAllSelections();
+        existing.#invalidateReportPreviewCache();
+      }
       existing.render({ force: true });
       return existing;
     }
-    const resolvedReport = initialReport ?? readLastAuditReport();
-    const app = new WaifuAuditApp({ report: resolvedReport });
+    const app = new WaifuAuditApp({ report: initialReport });
     if (!app._report) {
       app._initialAuditScheduled = true;
       queueMicrotask(() => app.executeAudit());
@@ -345,37 +382,39 @@ export class WaifuAuditApp extends WaifuBaseApp {
       extras
     };
     const stats = report?.statistics ?? buildReportStatistics(effectiveReport);
-    const charts = buildReportCharts(effectiveReport, stats, lang);
+    const main = !options?.parts || options.parts.includes("main");
+    const view = main ? this._activeTab : null;
+    const editorSettings = view === "report" ? readThresholdSettings() : null;
+    if (main && (this._charts?.report !== report || this._charts?.lang !== lang)) {
+      this._charts = { report, lang, value: buildReportCharts(effectiveReport, stats, lang) };
+    }
+    const charts = this._charts?.value ?? {};
 
     const activeModules = [...(game.modules ?? [])].filter((m) => m.active).length;
     const installedModules = game.modules?.size ?? 0;
 
-    const entityAudit = this._entityAudit.prepareContext();
-    const storageIssuesTotal = settings.flaggedCount + flags.groupsCount;
-    const validDomains = new Set(["health", "autofix", "scenes", "uuids", "storage", "entities", "report"]);
-    if (this._activeTab !== "hub" && !validDomains.has(this._activeTab)) {
-      this._activeTab = "hub";
-    }
-
-    const domainMeta = {
-      health: { title: this._t("WAIFU.Domains.HealthFull") },
-      autofix: { title: this._t("WAIFU.Domains.AutofixFull") },
-      scenes: { title: this._t("WAIFU.Domains.ScenesFull") },
-      uuids: { title: this._t("WAIFU.Domains.UuidsFull") },
-      storage: { title: this._t("WAIFU.Domains.StorageFull") },
-      entities: { title: this._t("WAIFU.Domains.EntitiesFull") },
-      report: { title: this._t("WAIFU.Domains.ReportFull") }
+    const entityAudit = view === "entities" ? this._entityAudit.prepareContext() : {
+      hasTargets: this._entityAudit.hasTargets,
+      targetsCount: this._entityAudit.report?.targetsCount ?? 0,
+      findingsCount: this._entityAudit.report?.findingsCount ?? 0,
+      formattedTotalSize: this._entityAudit.report?.formattedTotalSize ?? "0 B"
     };
-
+    const storageIssuesTotal = settings.flaggedCount + flags.groupsCount;
     const drillPills = [
-      { id: "health", shortLabel: this._t("WAIFU.Domains.HealthShort"), count: 0, hasCount: false },
-      { id: "autofix", shortLabel: this._t("WAIFU.Domains.AutofixShort"), count: summary.totalFixable, hasCount: summary.totalFixable > 0 },
-      { id: "scenes", shortLabel: this._t("WAIFU.Domains.ScenesShort"), count: scenes.heavyScenesCount, hasCount: scenes.heavyScenesCount > 0 },
-      { id: "uuids", shortLabel: this._t("WAIFU.Domains.UuidsShort"), count: uuids.brokenCount, hasCount: uuids.brokenCount > 0 },
-      { id: "storage", shortLabel: this._t("WAIFU.Domains.StorageShort"), count: storageIssuesTotal, hasCount: storageIssuesTotal > 0 },
-      { id: "entities", shortLabel: this._t("WAIFU.Domains.EntitiesShort"), count: entityAudit.findingsCount, hasCount: entityAudit.findingsCount > 0 },
-      { id: "report", shortLabel: this._t("WAIFU.Domains.ReportShort"), count: 0, hasCount: false }
-    ].map((p) => ({ ...p, active: p.id === this._activeTab }));
+      { id: "hub", icon: "grip", label: "Hub" },
+      { id: "health", icon: "heart-pulse", label: "Health" },
+      { id: "autofix", icon: "wand-magic-sparkles", label: "Autofix", count: summary.totalFixable },
+      { id: "scenes", icon: "layer-group", label: "Scenes", count: scenes.heavyScenesCount },
+      { id: "uuids", icon: "link", label: "Uuids", count: uuids.brokenCount },
+      { id: "storage", icon: "database", label: "Storage", count: storageIssuesTotal },
+      { id: "entities", icon: "boxes-stacked", label: "Entities", count: entityAudit.findingsCount },
+      { id: "report", icon: "file-lines", label: "Report" }
+    ].map(({ id, icon, label, count }) => ({
+      id, icon, count,
+      active: id === this._activeTab,
+      template: `modules/${MODULE_ID}/templates/partials/view-${id}.hbs`,
+      shortLabel: this._t(`WAIFU.Domains.${label}Short`)
+    }));
 
     const formatAssetSlotLabel = (asset) =>
       asset.slotType === "tile"
@@ -421,7 +460,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
         searchText: `${scene.name} ${assetPaths}`.toLowerCase()
       };
     };
-    const sceneRows = [
+    const sceneRows = view !== "scenes" ? [] : [
       ...(scenes.items ?? []).map(mapSceneRow),
       ...(scenes.ignoredItems ?? []).map(mapSceneRow)
     ];
@@ -429,6 +468,9 @@ export class WaifuAuditApp extends WaifuBaseApp {
     const mapUuidRow = (item) => {
       const tags = item.isIgnored ? ["ignored"] : ["all", item.sourceCategory];
       if (!item.isIgnored && item.bestCandidate) tags.push("matched");
+      const sourceType = item.sourceDocType || item.rootDocType;
+      const sourceKey = `DOCUMENT.${sourceType}`;
+      const sourceLabel = this._t(sourceKey);
       const sourceTitle =
         item.rootDocName === item.targetDocName
           ? item.rootDocName
@@ -436,22 +478,24 @@ export class WaifuAuditApp extends WaifuBaseApp {
       return {
         ...item,
         selected: this._selection.uuids.has(item.id),
+        canUnlink: canUnlink(item),
         sourceTitle,
         sourceBadge: item.loreframeTemplate
           ? `Loreframe: ${item.loreframeTemplate}`
           : item.isLoreframe
-            ? "Loreframe / Flags"
-            : item.targetDocType,
+            ? this._t("WAIFU.Uuids.FilterLoreframe")
+            : sourceLabel === sourceKey ? sourceType : sourceLabel,
         reasonLabel: this._t(`WAIFU.Uuids.Reason.${item.reason}`),
         candidates: (item.candidates ?? []).map((cand) => ({
           ...cand,
+          sourceLabel: this.#candidateSource(cand),
           percent: Math.round(cand.score * 100)
         })),
         filterTags: tags.join(" "),
         searchText: `${sourceTitle} ${item.fieldPath} ${item.rawUuid} ${item.label}`.toLowerCase()
       };
     };
-    const uuidRows = [
+    const uuidRows = view !== "uuids" ? [] : [
       ...(uuids.items ?? []).map(mapUuidRow),
       ...(uuids.ignoredItems ?? []).map(mapUuidRow)
     ];
@@ -459,11 +503,11 @@ export class WaifuAuditApp extends WaifuBaseApp {
     const mapSettingRow = (item) => ({
       ...item,
       selected: this._selection.settings.has(item.key),
-      filterTags: item.isIgnored ? "ignored" : `all ${item.status}`,
+      filterTags: item.isIgnored ? "ignored" : `all ${item.status} ${item.isBloated ? "bloated" : ""}`,
       statusLabel: this._t(`WAIFU.Storage.Status.${item.status}`),
       searchText: `${item.namespace} ${item.settingKey} ${item.status}`.toLowerCase()
     });
-    const settingRows = [
+    const settingRows = view !== "storage" ? [] : [
       ...(settings.items ?? []).map(mapSettingRow),
       ...(settings.ignoredItems ?? []).map(mapSettingRow)
     ];
@@ -471,12 +515,12 @@ export class WaifuAuditApp extends WaifuBaseApp {
     const mapFlagGroupRow = (group) => ({
       ...group,
       selected: this._selection.flags.has(group.id),
-      filterTags: group.isIgnored ? "ignored" : `all ${group.status}`,
+      filterTags: group.isIgnored ? "ignored" : `all ${group.status} ${group.isBloated ? "bloated" : ""}`,
       docTypesLabel: group.docTypes.join(", "),
       statusLabel: this._t(`WAIFU.Storage.Status.${group.status}`),
       searchText: `${group.namespace} ${group.docTypes.join(" ")} ${group.status}`.toLowerCase()
     });
-    const flagGroupRows = [
+    const flagGroupRows = view !== "storage" ? [] : [
       ...(flags.groups ?? []).map(mapFlagGroupRow),
       ...(flags.ignoredGroups ?? []).map(mapFlagGroupRow)
     ];
@@ -486,55 +530,55 @@ export class WaifuAuditApp extends WaifuBaseApp {
         return {
           ...rec,
           label: this._t("WAIFU.Overview.ApplySceneWebp", { count: rec.count }),
-          detail: `PNG: ${rec.pngCount} / Total raster: ${rec.count}`
+          detail: `PNG · ${rec.pngCount} / ${rec.count}`
         };
       }
       if (rec.id === "dedupe-walls") {
         return {
           ...rec,
           label: this._t("WAIFU.Overview.ApplyWallCleanup", { count: rec.count }),
-          detail: "Zero-length & exact duplicate Wall segments"
+          detail: this._t("WAIFU.Hub.Duplicate")
         };
       }
       if (rec.id === "dedupe-near-walls") {
         return {
           ...rec,
           label: this._t("WAIFU.Overview.ApplyNearWallCleanup", { count: rec.count }),
-          detail: `<= ${thresholds.nearDuplicateWallTolerance ?? 2}px tolerance`
+          detail: this._t("WAIFU.Hub.TooClose", { px: thresholds.nearDuplicateWallTolerance ?? 2 })
         };
       }
       if (rec.id === "cleanup-orphaned-tokens") {
         return {
           ...rec,
           label: this._t("WAIFU.Overview.ApplyOrphanTokenCleanup", { count: rec.count }),
-          detail: "Missing linked Actor"
+          detail: this._t("WAIFU.Hub.MissingActor")
         };
       }
       if (rec.id === "apply-exact-uuids") {
         return {
           ...rec,
           label: this._t("WAIFU.Overview.ApplyUuidExact", { count: rec.count }),
-          detail: `>= ${Math.round((thresholds.uuidMinAutoConfidence ?? 1) * 100)}% confidence`
+          detail: this._t("WAIFU.Hub.Confidence", { percent: Math.round((thresholds.uuidMinAutoConfidence ?? 1) * 100) })
         };
       }
       if (rec.id === "prune-chat-log") {
         return {
           ...rec,
           label: this._t("WAIFU.Extras.ChatTitle"),
-          detail: `${rec.count} messages (${extras.formattedChatBytes})`
+          detail: this._t("WAIFU.Hub.Messages", { count: rec.count, size: extras.formattedChatBytes })
         };
       }
       if (rec.id === "cleanup-stale-combats") {
         return {
           ...rec,
           label: this._t("WAIFU.Extras.StaleCombatsTitle"),
-          detail: `${rec.count} unstarted / empty`
+          detail: this._t("WAIFU.Hub.Combats", { count: rec.count })
         };
       }
       return {
         ...rec,
         label: this._t("WAIFU.Overview.ApplyOrphanCleanup", { count: rec.count }),
-        detail: `Settings: ${rec.settingsCount} • Flags: ${rec.flagsCount} (${stats.storageStats.formattedReclaimableTotal})`
+        detail: this._t("WAIFU.Hub.StorageDetails", { settings: rec.settingsCount, flags: rec.flagsCount, size: stats.storageStats.formattedReclaimableTotal })
       };
     });
 
@@ -546,7 +590,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
       { label: this._t("WAIFU.Stats.MetricAnims"), ...d.animations }
     ];
 
-    const shouldRenderPreview = Boolean(report && this._activeTab === "report");
+    const shouldRenderPreview = Boolean(report && view === "report" && !options?.deferPreview);
     const preview = shouldRenderPreview
       ? this.#buildReportPreviewPayload(report, this._reportMode, lang)
       : { visualReportHtml: "", markdownPreview: "", journalPreviewHtml: "", hasReportPreview: false };
@@ -573,9 +617,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
       ignoreRules.uuids.length;
 
     const uuidsAutoCount = uuids.autoMatchCount ?? uuids.exactMatchCount ?? 0;
-    const uuidsUnmatchedCount =
-      uuids.unmatchedCount ??
-      (uuids.items ?? []).filter((item) => !item.bestCandidate).length;
+    const uuidsUnmatchedCount = view === "uuids" ? (uuids.items ?? []).filter(isUnmatchedLink).length : 0;
 
     const storageIgnoredCount =
       (settings.ignoredCount ?? 0) + (flags.ignoredGroupsCount ?? 0);
@@ -590,6 +632,9 @@ export class WaifuAuditApp extends WaifuBaseApp {
       this._autofixChecked = new Set(
         safeRecs.filter((rec) => rec.id !== "dedupe-near-walls").map((rec) => rec.id)
       );
+    }
+    for (const id of this._autofixChecked) {
+      if (!safeRecs.some((rec) => rec.id === id)) this._autofixChecked.delete(id);
     }
     const tabShortMap = {
       scenes: this._t("WAIFU.Domains.ScenesShort"),
@@ -610,17 +655,18 @@ export class WaifuAuditApp extends WaifuBaseApp {
       if (recId === "cleanup-orphaned-storage") return this._t("WAIFU.Hub.W5Action");
       return this._t("WAIFU.Autofix.BtnCleanShort");
     };
-    const hubAutofixPreview = safeRecs.slice(0, 3).map((rec, idx) => ({
+    const hubAutofixPreview = safeRecs.slice(0, 3).map((rec) => ({
       ...rec,
-      primary: idx === 0,
       btnText: shortActionLabel(rec.id)
     }));
 
-    const hubTopScenes = (scenes.items ?? []).slice(0, 2).map((sc) => {
+    const hubTopScenes = view !== "hub" ? [] : (scenes.items ?? []).slice(0, 2).filter((sc) => sc.hasIssues).map((sc) => {
       const hasRes = sc.maxResolution?.megapixels > 0;
       const metric = hasRes
         ? `${sc.maxResolution.megapixels} MP${sc.pngCount ? " • PNG" : ""}${sc.totalKnownAssetBytes ? ` • ${sc.formattedTotalAssetBytes}` : ""}`
-        : `${sc.wallsCount} ${this._t("WAIFU.Stats.WallsCountShort")}${sc.redundantWallIds?.length ? ` • ${sc.redundantWallIds.length} dup` : ""}`;
+        : sc.redundantWallIds?.length
+          ? this._t("WAIFU.Scenes.WallsTag", { count: sc.wallsCount, dup: sc.redundantWallIds.length })
+          : `${sc.wallsCount} ${this._t("WAIFU.Stats.WallsCountShort")}`;
       return {
         id: sc.id,
         title: sc.levelsCount > 1 ? `${sc.name} (${sc.levelsCount} ${this._t("WAIFU.Stats.LevelsShort")})` : sc.name,
@@ -629,24 +675,21 @@ export class WaifuAuditApp extends WaifuBaseApp {
       };
     });
 
-    const hubTopUuidDocs = stats.uuidStats.topOffendingDocs.slice(0, 2).map((d) => ({
+    const hubTopUuidDocs = view !== "hub" ? [] : stats.uuidStats.topOffendingDocs.slice(0, 2).map((d) => ({
       title: d.rootDocName,
       metric:
         d.exactCount > 0
-          ? `${d.count} ${this._t("WAIFU.Hub.BrokenWord")} • ${d.exactCount} ${this._t("WAIFU.Hub.ExactWord")}`
+          ? this._t("WAIFU.Hub.LinkMatches", { count: d.count, exact: d.exactCount })
           : `${d.count} ${this._t("WAIFU.Hub.BrokenWord")}`,
       tone: d.criticalCount > 0 ? "critical" : "info"
     }));
 
-    const hubTopNamespaces = stats.storageStats.topNamespaces.slice(0, 2).map((ns) => {
+    const hubTopNamespaces = view !== "hub" ? [] : stats.storageStats.topNamespaces.slice(0, 2).map((ns) => {
       const stateKey = ["orphaned", "inactive", "core"].includes(ns.moduleState) ? ns.moduleState : "ok";
       return {
         title: `${ns.namespace} (${this._t(`WAIFU.Storage.Status.${stateKey}`)})`,
-        metric:
-          ns.flagDocsCount > 0
-            ? `${ns.formattedSize} • ${ns.flagDocsCount} doc`
-            : ns.formattedSize,
-        tone: ns.moduleState === "orphaned" ? "critical" : "warning"
+        metric: ns.formattedSize,
+        tone: ns.moduleState === "orphaned" ? "critical" : ns.moduleState === "inactive" ? "warning" : "info"
       };
     });
 
@@ -654,7 +697,9 @@ export class WaifuAuditApp extends WaifuBaseApp {
       scenes: { label: this._t("WAIFU.Domains.ScenesShort"), tone: "critical", colorCss: "var(--hp)", cap: 100 },
       media: { label: this._t("WAIFU.Charts.TextureFormats"), tone: "warning", colorCss: "var(--warn)", cap: 25 },
       uuids: { label: this._t("WAIFU.Domains.UuidsShort"), tone: "arcane", colorCss: "var(--arcane)", cap: 35 },
-      settings: { label: "World Settings", tone: "info", colorCss: "var(--temp)", cap: 18 },
+      settings: { label: this._t("WAIFU.Hub.Settings"), tone: "info", colorCss: "var(--temp)", cap: 18 },
+      brokenMedia: { label: this._t("WAIFU.Extras.Broken404Short"), tone: "critical", colorCss: "var(--hp)", cap: 12 },
+      chat: { label: this._t("WAIFU.Extras.ChatShort"), tone: "warning", colorCss: "var(--warn)", cap: 6 },
       flags: { label: this._t("WAIFU.Storage.FlagsShort"), tone: "warning", colorCss: "var(--warn)", cap: 20 }
     };
     const penaltyRows = stats.scoreBreakdown.categories.map((cat) => {
@@ -673,7 +718,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
       scenes: this._t("WAIFU.Domains.ScenesShort"),
       assets: this._t("WAIFU.Stats.TexturesShort"),
       uuids: this._t("WAIFU.Domains.UuidsShort"),
-      settings: "World Settings",
+      settings: this._t("WAIFU.Hub.Settings"),
       flags: this._t("WAIFU.Storage.FlagsShort")
     };
     const domainMatrixRows = stats.domainMatrix.map((row) => ({
@@ -681,41 +726,50 @@ export class WaifuAuditApp extends WaifuBaseApp {
       label: domainLabelMap[row.id] ?? row.id
     }));
 
-    const alertsCount =
-      (extras.chatBloated ? 1 : 0) +
-      (extras.staleCombatsCount > 0 ? 1 : 0) +
-      (extras.brokenMediaCount > 0 ? 1 : 0) +
-      (extras.unusedOptimizedCount > 0 ? 1 : 0);
+    const overviewCards = view !== "hub" ? [] : [
+      {
+        id: "scenes", title: this._t("WAIFU.Hub.W3Title"),
+        value: scenes.heavyScenesCount,
+        caption: this._t("WAIFU.Hub.SceneCount", { total: scenes.totalScenes }),
+        bar: renderCompactBarHtml([
+          { label: this._t("WAIFU.Severity.ok"), value: stats.sceneStats.healthyScenes, tone: "ok" },
+          { label: this._t("WAIFU.Severity.warning"), value: scenes.warningCount, tone: "warning" },
+          { label: this._t("WAIFU.Severity.critical"), value: scenes.criticalCount, tone: "critical" }
+        ], { ariaLabel: this._t("WAIFU.Hub.W3Title") }),
+        rows: hubTopScenes, empty: this._t("WAIFU.Hub.NoScenes"),
+        detail: stats.sceneStats.assetFormats.rasterAssetsCount
+          ? `${stats.sceneStats.assetFormats.webpRasterPercent}% WebP · ${scenes.pngAssetsCount} PNG`
+          : `${stats.sceneStats.geometryTotals.totalWalls} ${this._t("WAIFU.Stats.WallsCountShort")}`,
+        action: "batchConvertWebp", count: scenes.unoptimizedAssetsCount,
+        actionLabel: this._t("WAIFU.Hub.W3Action")
+      },
+      {
+        id: "uuids", title: this._t("WAIFU.Hub.W4Title"),
+        value: uuids.brokenCount,
+        caption: this._t("WAIFU.Hub.LinkCount", { total: uuids.totalScanned }),
+        bar: charts.uuidCompactBarHtml,
+        rows: hubTopUuidDocs, empty: this._t("WAIFU.Uuids.Empty"),
+        detail: uuids.totalScanned ? `${stats.uuidStats.validPercent}% ${this._t("WAIFU.Hub.ValidWord")}` : "—",
+        action: "batchApplyExactUuids", count: uuidsAutoCount,
+        actionLabel: this._t("WAIFU.Hub.W4Action")
+      },
+      {
+        id: "storage", title: this._t("WAIFU.Hub.W5Title"),
+        value: stats.storageStats.formattedReclaimableTotal,
+        caption: this._t("WAIFU.Hub.Reclaim", { size: stats.storageStats.formattedTrackedSize }),
+        bar: charts.storageCompactBarHtml,
+        rows: hubTopNamespaces, empty: this._t("WAIFU.Hub.NoStorage"),
+        backup: true, action: "cleanupAllOrphans",
+        count: settings.orphanedCount + flags.orphanedEntriesCount,
+        actionLabel: this._t("WAIFU.Hub.W5Action")
+      }
+    ];
 
-    const penTextParts = stats.scoreBreakdown.categories
-      .filter((c) => c.penalty > 0)
-      .map((c) => `${domainLabelMap[c.id] ?? c.id} -${c.penalty}`);
-
-    const hubMeta = {
-      w1Sub: this._t("WAIFU.Overview.ExecHealthSub", {
-        critical: summary.criticalCount,
-        warning: summary.warningCount,
-        deduction: stats.scoreBreakdown.totalDeduction
-      }),
-      w1PenaltySummary: penTextParts.length ? penTextParts.join(" • ") : this._t("WAIFU.Severity.ok"),
-      sparkTitle: this._t("WAIFU.Hub.SparkTitle", { count: report?.history?.length || 1 }),
-      w2Sub: this._t("WAIFU.Hub.W2Sub", { fixes: summary.totalFixable, alerts: alertsCount }),
-      w3Sub: `${scenes.totalScenes} ${this._t("WAIFU.Stats.ScenesWord")} • ${stats.sceneStats.geometryTotals.totalLevels} v14 • ${stats.sceneStats.geometryTotals.totalWalls} ${this._t("WAIFU.Stats.WallsCountShort")} • ${stats.sceneStats.geometryTotals.totalLights} ${this._t("WAIFU.Stats.LightsShort")}`,
-      w3HealthyUnit: `${this._t("WAIFU.Severity.ok").toLowerCase()} (${scenes.heavyScenesCount} ${this._t("WAIFU.Hub.WithIssuesWord")})`,
-      w3Footer: `${scenes.criticalCount} ${this._t("WAIFU.Hub.CritShort")} • ${scenes.warningCount} ${this._t("WAIFU.Hub.WarnShort")} • ${thresholds.maxMegapixels} MP`,
-      w4Sub: `${uuids.totalScanned} ${this._t("WAIFU.Hub.LinksScanned")}`,
-      w4ValidUnit: `${this._t("WAIFU.Hub.ValidWord")} (${uuids.brokenCount})`,
-      w4Breakdown: `${uuidsAutoCount} exact • ${stats.uuidStats.byFixability.fuzzy} ~ • ${uuidsUnmatchedCount} ?`,
-      w4Footer: `${uuids.journalCount} J • ${uuids.loreframeCount} Lore • ${uuids.actorCount} A`,
-      w5Sub: `${stats.storageStats.formattedTrackedSize} • World Settings & Flags`,
-      w5ReclaimUnit: `${this._t("WAIFU.Sidebar.Reclaimable").toLowerCase()} (${stats.storageStats.reclaimablePercent}%)`,
-      w5Breakdown: `${settings.orphanedCount} ${this._t("WAIFU.Hub.OrphanSettingsWord")} • ${flags.orphanedNamespacesCount} ${this._t("WAIFU.Hub.OrphanFlagsWord")}`,
-      w6Sub: `schema v2 • HTML / MD / JSON / 15 ${this._t("WAIFU.Hub.LimitsWord")}`
-    };
-
-    const drawerTarget = this._drawerSceneId
-      ? sceneRows.find((s) => s.id === this._drawerSceneId) ?? null
-      : null;
+    const drawerItem = this._drawerSceneId && (
+      scenes.items?.find((s) => s.id === this._drawerSceneId) ??
+      scenes.ignoredItems?.find((s) => s.id === this._drawerSceneId)
+    );
+    const drawerTarget = drawerItem ? mapSceneRow(drawerItem) : null;
     const drawerScene = drawerTarget
       ? {
           ...drawerTarget,
@@ -738,54 +792,12 @@ export class WaifuAuditApp extends WaifuBaseApp {
         }
       : null;
 
-    const narrowHubCards = [
-      {
-        tab: "health",
-        title: this._t("WAIFU.Hub.W1Title"),
-        summary: `${summary.healthScore}% • -${stats.scoreBreakdown.totalDeduction} ${this._t("WAIFU.Hub.PtsUnit")}`,
-        tone: summary.healthStateBadge
-      },
-      {
-        tab: "autofix",
-        title: this._t("WAIFU.Hub.W2Title"),
-        summary: `${summary.totalFixable} • Chat ${extras.chatMessagesCount} • ${extras.staleCombatsCount} Combats`,
-        tone: summary.totalFixable > 0 ? "ok" : "info"
-      },
-      {
-        tab: "scenes",
-        title: this._t("WAIFU.Hub.W3Title"),
-        summary: `${stats.sceneStats.healthyScenes}/${stats.sceneStats.totalScenes} OK • ${scenes.pngAssetsCount} PNG • ${scenes.redundantWallsTotal} dup`,
-        tone: scenes.criticalCount > 0 ? "critical" : scenes.heavyScenesCount > 0 ? "warning" : "ok"
-      },
-      {
-        tab: "uuids",
-        title: this._t("WAIFU.Hub.W4Title"),
-        summary: `${stats.uuidStats.validPercent}% OK • ${uuids.brokenCount} • ${uuidsAutoCount} exact`,
-        tone: uuids.brokenCount > 0 ? "info" : "ok"
-      },
-      {
-        tab: "storage",
-        title: this._t("WAIFU.Hub.W5Title"),
-        summary: `${stats.storageStats.formattedReclaimableTotal} • ${storageIssuesTotal}`,
-        tone: stats.storageStats.totalReclaimableBytes > 0 ? "warning" : "ok"
-      },
-      {
-        tab: "entities",
-        title: this._t("WAIFU.Hub.W7Title"),
-        summary: entityAudit.hasTargets
-          ? `${entityAudit.targetsCount} • ${entityAudit.findingsCount} (${entityAudit.formattedTotalSize})`
-          : this._t("WAIFU.EntityAudit.SupportedShort"),
-        tone: entityAudit.orphanedCount > 0 ? "warning" : "info"
-      },
-      {
-        tab: "report",
-        title: this._t("WAIFU.Hub.W6Title"),
-        summary: "HTML • MD • JSON • Journal",
-        tone: "info"
-      }
-    ];
-
-    const ignoreSummaryLine = `Scenes: ${ignoreRules.scenes.length} • Settings: ${ignoreRules.settings.length} • Flags: ${ignoreRules.flags.length} • @UUID: ${ignoreRules.uuids.length}`;
+    const ignoreSummaryLine = [
+      `${this._t("WAIFU.Domains.ScenesShort")} ${ignoreRules.scenes.length}`,
+      `${this._t("WAIFU.Hub.Settings")} ${ignoreRules.settings.length}`,
+      `${this._t("WAIFU.Storage.FlagsShort")} ${ignoreRules.flags.length}`,
+      `@UUID ${ignoreRules.uuids.length}`
+    ].join(" · ");
 
     return {
       ...context,
@@ -817,7 +829,6 @@ export class WaifuAuditApp extends WaifuBaseApp {
       ),
       comparison,
       hasCustomComparison: Boolean(this._customComparison),
-      hasTrendOrComparison: Boolean(charts.healthTrendSvg || comparison),
       totalIgnoredCount,
       ignoreSummaryLine,
       uuidsAutoCount,
@@ -828,13 +839,12 @@ export class WaifuAuditApp extends WaifuBaseApp {
       settings,
       flags,
       thresholds,
-      inlineThresholds: {
-        maxAssetMb: Math.max(1, Math.round((thresholds.maxAssetBytes || 15 * 1024 * 1024) / (1024 * 1024))),
-        maxSettingKb: Math.max(1, Math.round((thresholds.maxSettingBytes || 16 * 1024) / 1024)),
-        maxFlagKb: Math.max(1, Math.round((thresholds.maxFlagBytes || 32 * 1024) / 1024))
+      inlineThresholds: editorSettings && {
+        ...editorSettings,
+        maxAssetMb: Math.max(1, Math.round(editorSettings.maxAssetBytes / (1024 * 1024))),
+        maxSettingKb: Math.max(1, Math.round(editorSettings.maxSettingBytes / 1024)),
+        maxFlagKb: Math.max(1, Math.round(editorSettings.maxFlagBytes / 1024))
       },
-      formattedThresholdBytes: formatBytes(thresholds.maxSettingBytes),
-      formattedFlagThresholdBytes: formatBytes(thresholds.maxFlagBytes),
       worldLine: this._t("WAIFU.Header.WorldMeta", {
         world: game.world?.title ?? "World",
         system: game.system?.id ?? "",
@@ -846,35 +856,20 @@ export class WaifuAuditApp extends WaifuBaseApp {
       }),
       scanLine: report
         ? this._t("WAIFU.Header.ScanMeta", {
-            time: formatScanTimestamp(report.generatedAt),
+            time: formatScanTimestamp(report.generatedAt, lang),
             duration: report.meta?.durationMs ?? 0
           })
         : this._t("WAIFU.Header.NeverScanned"),
       hasAnyFixable: summary.totalFixable > 0,
       drillPills,
-      isDrillDown: this._activeTab !== "hub",
-      activeDomainTitle: domainMeta[this._activeTab]?.title ?? "",
-      isHubActive: this._activeTab === "hub",
-      isHealthActive: this._activeTab === "health",
-      isAutofixActive: this._activeTab === "autofix",
-      isScenesActive: this._activeTab === "scenes",
-      isUuidsActive: this._activeTab === "uuids",
-      isStorageActive: this._activeTab === "storage",
-      isEntitiesActive: this._activeTab === "entities",
-      isReportActive: this._activeTab === "report",
       reportMode: this._reportMode,
       reportPreviewRevision: this._reportRevision,
       hasReportPreview: preview.hasReportPreview,
       isReportVisual: this._reportMode === "visual",
       isReportMarkdown: this._reportMode === "markdown",
       isReportJournal: this._reportMode === "journal",
-      hubMeta,
+      overviewCards,
       hubAutofixPreview,
-      hubTopScenes,
-      hubTopUuidDocs,
-      hubTopNamespaces,
-      hubHasOrphans: settings.orphanedCount > 0 || flags.orphanedEntriesCount > 0,
-      narrowHubCards,
       penaltyRows,
       domainMatrixRows,
       autofixQueue,
@@ -927,12 +922,13 @@ export class WaifuAuditApp extends WaifuBaseApp {
 
   _preRender(context, options) {
     super._preRender?.(context, options);
-    this._scrollState = {};
-    if (!this.element) return;
+    if (!this.element || (options?.parts && !options.parts.includes("main"))) return;
     for (const panel of this.element.querySelectorAll("[data-panel]")) {
+      if (panel.hidden) continue;
       this._scrollState[`panel:${panel.dataset.panel}`] = panel.scrollTop;
     }
     for (const wrap of this.element.querySelectorAll(".waifu-table-wrap")) {
+      if (wrap.closest("[data-panel]")?.hidden) continue;
       const tbl = wrap.querySelector("table[data-waifu-table]");
       if (tbl) {
         this._scrollState[`table:${tbl.dataset.waifuTable}`] = {
@@ -955,40 +951,34 @@ export class WaifuAuditApp extends WaifuBaseApp {
     super._onRender(context, options);
     this._applyRootThemeAttributes();
 
-    this.#bindLayoutObserver();
-    this.#bindFilterInputs();
-    this.#bindSelectionControls();
-    this._entityAudit.bindDom();
+    if (options?.parts && !options.parts.includes("main")) return;
     this.#bindTabKeyboard();
+    this._bindWorkspaceShortcuts(() => WaifuAuditApp.#onCloseSceneDrawer.call(this));
     this.#bindMenuDismiss();
-    this.#reapplySortState();
-    this.#applyDomFilters();
-    this.#syncSelectionUi();
+    this.#bindPanel();
+  }
+
+  #bindPanel() {
+    if (this._activeTab === "entities") this._entityAudit.bindDom();
+    if (["scenes", "uuids", "storage"].includes(this._activeTab)) {
+      this.#bindFilterInputs();
+      this.#bindSelectionControls();
+      this.#reapplySortState();
+      this.#applyDomFilters();
+    }
     this.#restoreScrollState();
+    if (this._drawerSceneId) this.#focusDrawer();
   }
 
   async close(options = {}) {
-    this._resizeObserver?.disconnect();
-    this._resizeObserver = null;
+    this._drawerSceneId = null;
+    this._tabSeq += 1;
+    this._previewRenderSeq += 1;
     if (this._docClickListener) {
       document.removeEventListener("pointerdown", this._docClickListener);
       this._docClickListener = null;
     }
     return super.close(options);
-  }
-
-  #bindLayoutObserver() {
-    if (this._resizeObserver) this._resizeObserver.disconnect();
-    const updateWidthState = (width) => {
-      this.element.dataset.layout = width < 860 ? "narrow" : "standard";
-    };
-    updateWidthState(this.element.getBoundingClientRect().width || 1180);
-    this._resizeObserver = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        updateWidthState(entry.contentRect.width);
-      }
-    });
-    this._resizeObserver.observe(this.element);
   }
 
   #bindFilterInputs() {
@@ -998,9 +988,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
       input.addEventListener("input", (event) => {
         const kind = event.currentTarget.dataset.filterInput;
         const val = event.currentTarget.value ?? "";
-        if (kind === "scenes") this._filters.scenesQuery = val;
-        else if (kind === "uuids") this._filters.uuidsQuery = val;
-        else if (kind === "storage") this._filters.storageQuery = val;
+        this._filters[`${kind}Query`] = val;
         this.#applyDomFilters();
       });
     }
@@ -1030,8 +1018,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
 
       event.preventDefault();
       const targetTab = tabs[nextIdx];
-      targetTab.focus();
-      this.#switchTab(targetTab.dataset.tab);
+      void this.#switchTab(targetTab.dataset.tab);
     });
   }
 
@@ -1050,48 +1037,51 @@ export class WaifuAuditApp extends WaifuBaseApp {
     document.addEventListener("pointerdown", this._docClickListener);
   }
 
-  #switchTab(tabId) {
-    const normalized = tabId === "overview" ? "hub" : tabId;
-    if (!normalized || this._activeTab === normalized) return;
-    this._activeTab = normalized;
-    this._drawerSceneId = null;
+  async #switchTab(tabId) {
+    if (this._busy || this._drawerSceneId || !this.element) return;
+    const panels = [...this.element.querySelectorAll("[data-panel]")];
+    const panel = panels.find((p) => p.dataset.panel === tabId);
+    if (!panel || this._activeTab === tabId) return;
+    const seq = ++this._tabSeq;
+    this._activeTab = tabId;
 
-    const crumbBar = this.element?.querySelector(".waifu-crumb-bar");
-    if (crumbBar) crumbBar.hidden = normalized === "hub";
-    const activeCrumbEl = this.element?.querySelector(".waifu-crumb-active");
-    if (activeCrumbEl) {
-      const titleKeyMap = {
-        health: "WAIFU.Domains.HealthFull",
-        autofix: "WAIFU.Domains.AutofixFull",
-        scenes: "WAIFU.Domains.ScenesFull",
-        uuids: "WAIFU.Domains.UuidsFull",
-        storage: "WAIFU.Domains.StorageFull",
-        entities: "WAIFU.Domains.EntitiesFull",
-        report: "WAIFU.Domains.ReportFull"
-      };
-      activeCrumbEl.textContent = titleKeyMap[normalized] ? this._t(titleKeyMap[normalized]) : "";
-    }
-
-    const drawerEl = this.element?.querySelector(".waifu-drawer-backdrop");
-    if (drawerEl) drawerEl.hidden = true;
-
-    for (const tabBtn of this.element.querySelectorAll('[role="tab"]')) {
-      const selected = tabBtn.dataset.tab === normalized;
-      tabBtn.setAttribute("aria-selected", selected ? "true" : "false");
-      tabBtn.tabIndex = selected ? 0 : -1;
+    for (const tab of this.element.querySelectorAll(".waifu-pill-tab")) {
+      const selected = tab.dataset.tab === tabId;
+      tab.setAttribute("aria-selected", String(selected));
+      tab.tabIndex = selected ? 0 : -1;
       if (selected) {
-        tabBtn.scrollIntoView({ block: "nearest", inline: "nearest" });
+        tab.focus({ preventScroll: true });
+        tab.scrollIntoView({ block: "nearest", inline: "nearest" });
       }
     }
-    for (const panel of this.element.querySelectorAll("[data-panel]")) {
-      panel.hidden = panel.dataset.panel !== normalized;
+    for (const item of panels) item.hidden = item !== panel;
+
+    // Keep visited panels (including unsaved form values) until Foundry replaces main.
+    const host = panel.querySelector(".waifu-panel-inner");
+    if (!host.childElementCount) {
+      panel.setAttribute("aria-busy", "true");
+      try {
+        const context = await this._prepareContext({ parts: ["main"], deferPreview: true });
+        const template = context.drillPills.find((tab) => tab.id === tabId).template;
+        const html = await foundry.applications.handlebars.renderTemplate(template, context);
+        if (seq !== this._tabSeq || !panel.isConnected) return;
+        host.innerHTML = html;
+        this.#bindPanel();
+      } catch (error) {
+        if (seq !== this._tabSeq || !panel.isConnected) return;
+        console.warn("WAIFU | Rendering active panel through ApplicationV2", error);
+        await this.render({ parts: ["main"] });
+        return;
+      } finally {
+        panel.removeAttribute("aria-busy");
+      }
     }
-    if (normalized === "report") {
-      void this.#scheduleDeferredReportPreview();
-    }
+    if (tabId === "report") void this.#scheduleDeferredReportPreview();
   }
 
   #invalidateReportPreviewCache() {
+    this._charts = null;
+    this._previewRenderSeq += 1;
     this._reportRevision += 1;
     this._previewCache.clear();
   }
@@ -1154,6 +1144,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
     const host = root.querySelector("[data-report-preview-body]");
     if (!host || !this._report) return;
 
+    const seq = ++this._previewRenderSeq;
     const mode = this._reportMode;
     const revStr = String(this._reportRevision);
     if (host.dataset.previewRev === revStr && host.dataset.previewMode === mode) return;
@@ -1166,7 +1157,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
       return;
     }
 
-    const seq = ++this._previewRenderSeq;
+    host.dataset.previewRev = "";
     host.innerHTML = `<div class="waifu-preview-loading"><i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i><span>${escapeHtml(this._t("WAIFU.Report.PreviewLoading"))}</span></div>`;
 
     await yieldToUi();
@@ -1181,28 +1172,38 @@ export class WaifuAuditApp extends WaifuBaseApp {
   }
 
   #applyDomFilters() {
-    const applyGroup = (rowSelector, query, tag) => {
-      const normQ = query.trim().toLowerCase();
-      for (const row of this.element.querySelectorAll(rowSelector)) {
-        const text = row.dataset.search ?? "";
-        const cats = (row.dataset.category ?? "").split(/\s+/);
-        const matchesQuery = !normQ || text.includes(normQ);
-        const matchesTag = !tag || tag === "all" || cats.includes(tag);
-        row.hidden = !(matchesQuery && matchesTag);
-      }
-    };
+    const kind = this._activeTab;
+    const panel = this.element.querySelector(`[data-panel="${kind}"]`);
+    const query = this._filters[`${kind}Query`].trim().toLowerCase();
+    const chips = [...panel.querySelectorAll("[data-filter]")];
+    const key = `${kind}Tag`;
+    // A cleanup can remove the last ignored row and its corresponding chip.
+    if (!chips.some((chip) => chip.dataset.filter === this._filters[key])) this._filters[key] = "all";
+    const tag = this._filters[key];
+    for (const chip of chips) chip.setAttribute("aria-pressed", String(chip.dataset.filter === tag));
 
-    applyGroup('[data-waifu-row="scene"]', this._filters.scenesQuery, this._filters.scenesTag);
-    applyGroup('[data-waifu-row="uuid"]', this._filters.uuidsQuery, this._filters.uuidsTag);
-    applyGroup('[data-waifu-row="setting"]', this._filters.storageQuery, this._filters.storageTag);
-    applyGroup('[data-waifu-row="flag-group"]', this._filters.storageQuery, this._filters.storageTag);
+    const rows = panel.querySelectorAll("[data-waifu-row]");
+    let visible = 0;
+    for (const row of rows) {
+      const matches = (!query || row.dataset.search.includes(query)) &&
+        (tag === "all" || row.dataset.category.split(" ").includes(tag));
+      if (matches) visible += 1;
+      const hidden = !matches;
+      if (row.hidden !== hidden) row.hidden = hidden;
+    }
+    const status = panel.querySelector("[data-filter-count]");
+    status.textContent = this._t("WAIFU.Filters.Results", { visible, total: rows.length });
+    panel.querySelector("[data-action='resetFilters']").hidden = !query && tag === "all";
+    panel.querySelector("[data-filter-empty]").hidden = !rows.length || visible > 0;
     this._lastCheckedIndex = {};
-    this.#syncSelectionUi();
+    for (const group of kind === "storage" ? ["settings", "flags"] : [kind]) {
+      this.#syncSelectionUi(group);
+    }
   }
 
   #bindSelectionControls() {
-    if (!this.element) return;
-    for (const cb of this.element.querySelectorAll("input[data-select-row]")) {
+    const panel = this.element.querySelector(`[data-panel="${this._activeTab}"]`);
+    for (const cb of panel.querySelectorAll("input[data-select-row]")) {
       if (cb.dataset.waifuBound) continue;
       cb.dataset.waifuBound = "1";
       cb.addEventListener("click", (event) => {
@@ -1240,7 +1241,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
       });
     }
 
-    for (const selectAll of this.element.querySelectorAll("input[data-select-all]")) {
+    for (const selectAll of panel.querySelectorAll("input[data-select-all]")) {
       if (selectAll.dataset.waifuBound) continue;
       selectAll.dataset.waifuBound = "1";
       selectAll.addEventListener("change", () => {
@@ -1263,7 +1264,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
       });
     }
 
-    for (const sel of this.element.querySelectorAll("select[data-uuid-select]")) {
+    for (const sel of panel.querySelectorAll("select[data-uuid-select]")) {
       if (sel.dataset.waifuBound) continue;
       sel.dataset.waifuBound = "1";
       sel.addEventListener("change", () => {
@@ -1324,6 +1325,14 @@ export class WaifuAuditApp extends WaifuBaseApp {
     this._lastCheckedIndex = {};
   }
 
+  #uuidChoices() {
+    const choices = new Map();
+    for (const select of this.element?.querySelectorAll?.("select[data-uuid-select]") ?? []) {
+      choices.set(select.dataset.uuidSelect, select.value);
+    }
+    return choices;
+  }
+
   #syncSelectionUi(targetKind = null) {
     if (!this.element) return;
     const kinds = targetKind ? [targetKind] : ["settings", "flags", "uuids", "scenes"];
@@ -1340,7 +1349,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
         const row = box.closest("tr");
         const id = box.dataset.selectId;
         const isSelected = Boolean(id && selectedSet.has(id));
-        box.checked = isSelected;
+        if (box.checked !== isSelected) box.checked = isSelected;
         row?.classList.toggle("is-selected", isSelected);
         if (row && !row.hidden) visibleBoxes.push(box);
       }
@@ -1348,8 +1357,9 @@ export class WaifuAuditApp extends WaifuBaseApp {
       const selectAllEl = this.element.querySelector(
         `input[data-select-all="${CSS.escape(kind)}"]`
       );
+      const checkedVisible = visibleBoxes.filter((b) => b.checked).length;
       if (selectAllEl) {
-        const checkedVisible = visibleBoxes.filter((b) => b.checked).length;
+        selectAllEl.disabled = visibleBoxes.length === 0;
         selectAllEl.checked = visibleBoxes.length > 0 && checkedVisible === visibleBoxes.length;
         selectAllEl.indeterminate = checkedVisible > 0 && checkedVisible < visibleBoxes.length;
       }
@@ -1361,7 +1371,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
 
       const countBadge = bar.querySelector(`[data-selection-count="${CSS.escape(kind)}"]`);
       if (countBadge) {
-        countBadge.textContent = this._t("WAIFU.Selection.Count", { count });
+        countBadge.textContent = this._selectionLabel(count, checkedVisible);
       }
 
       const setBtn = (btnKey, labelText, btnCount, forceDisable = false) => {
@@ -1372,6 +1382,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
         btn.disabled = Boolean(this._busy || forceDisable || btnCount === 0);
       };
 
+      if (!count) continue;
       if (kind === "settings") {
         setBtn("delete", this._t("WAIFU.Selection.DeleteSelected"), count);
         setBtn("ignore", this._t("WAIFU.Selection.IgnoreSelected"), count);
@@ -1379,15 +1390,11 @@ export class WaifuAuditApp extends WaifuBaseApp {
         setBtn("delete", this._t("WAIFU.Selection.DeleteSelected"), count);
         setBtn("ignore", this._t("WAIFU.Selection.IgnoreSelected"), count);
       } else if (kind === "uuids") {
-        const selectedUuids = this.#getAllReportUuids().filter((u) => selectedSet.has(u.id));
-        const replaceableCount = selectedUuids.filter((u) => {
-          const selectEl = this.element.querySelector(
-            `select[data-uuid-select="${CSS.escape(u.id)}"]`
-          );
-          return Boolean(selectEl?.value || u.bestCandidate?.uuid);
-        }).length;
+        const choices = this.#uuidChoices();
+        const selected = this.#getAllReportUuids().filter((u) => selectedSet.has(u.id));
+        const replaceableCount = selected.filter((u) => choices.get(u.id) || u.bestCandidate?.uuid).length;
         setBtn("replace", this._t("WAIFU.Selection.ReplaceSelected"), replaceableCount);
-        setBtn("unlink", this._t("WAIFU.Selection.UnlinkSelected"), count);
+        setBtn("unlink", this._t("WAIFU.Selection.UnlinkSelected"), selected.filter(canUnlink).length);
         setBtn("ignore", this._t("WAIFU.Selection.IgnoreSelected"), count);
       } else if (kind === "scenes") {
         const selectedScenes = this.#getAllReportScenes().filter((s) => selectedSet.has(s.id));
@@ -1441,10 +1448,12 @@ export class WaifuAuditApp extends WaifuBaseApp {
   #restoreScrollState() {
     if (!this.element || !this._scrollState) return;
     for (const panel of this.element.querySelectorAll("[data-panel]")) {
+      if (panel.hidden) continue;
       const top = this._scrollState[`panel:${panel.dataset.panel}`];
       if (Number.isFinite(top) && top > 0) panel.scrollTop = top;
     }
     for (const wrap of this.element.querySelectorAll(".waifu-table-wrap")) {
+      if (wrap.closest("[data-panel]")?.hidden) continue;
       const tbl = wrap.querySelector("table[data-waifu-table]");
       const saved = tbl ? this._scrollState[`table:${tbl.dataset.waifuTable}`] : null;
       if (saved) {
@@ -1470,9 +1479,10 @@ export class WaifuAuditApp extends WaifuBaseApp {
       return cell?.dataset?.value ?? cell?.textContent?.trim() ?? "";
     };
 
+    const values = new Map(rows.map((row) => [row, readVal(row)]));
     const sorted = rows.toSorted((rowA, rowB) => {
-      const valA = readVal(rowA);
-      const valB = readVal(rowB);
+      const valA = values.get(rowA);
+      const valB = values.get(rowB);
       if (type === "number") {
         return factor * ((Number(valA) || 0) - (Number(valB) || 0));
       }
@@ -1490,7 +1500,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
     if (!this.element) return;
     for (const [tableKey, state] of Object.entries(this._sortState ?? {})) {
       if (!state) continue;
-      const table = this.element.querySelector(`table[data-waifu-table="${CSS.escape(tableKey)}"]`);
+      const table = this.element.querySelector(`[data-panel]:not([hidden]) table[data-waifu-table="${CSS.escape(tableKey)}"]`);
       if (table) {
         this.#sortTableElement(table, state.colIndex, state.direction, state.type);
       }
@@ -1517,7 +1527,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
                 update(
                   pct,
                   `${this._t("WAIFU.Progress.ProbingMedia")} (${info.completed}/${info.total})`,
-                  info.src || ""
+                  info.detail || ""
                 );
               } else if (info.phase === "uuids") {
                 update(85, this._t("WAIFU.Progress.ScanningUuids"), info.detail || "");
@@ -1530,9 +1540,10 @@ export class WaifuAuditApp extends WaifuBaseApp {
             duration: this._report.meta.durationMs,
             issues: this._report.summary.totalIssues
           });
+          this._customComparison = null;
+          this._drawerSceneId = null;
           this.#clearAllSelections();
           this.#invalidateReportPreviewCache();
-          await saveLastAuditReport(this._report);
           this._statusMessage = msg;
           if (!silent) ui.notifications.info(msg);
         } catch (error) {
@@ -1559,43 +1570,70 @@ export class WaifuAuditApp extends WaifuBaseApp {
   }
 
   static #onSelectTab(_event, target) {
-    this.#switchTab(target.dataset.tab);
+    return this.#switchTab(target.dataset.tab);
   }
 
   static #onDrillDown(event, target) {
     if (event.target.closest("button, a, input, select, summary, label")) return;
-    this.#switchTab(target.dataset.tab);
+    return this.#switchTab(target.dataset.tab);
   }
 
-  static #onGoHub() {
-    this.#switchTab("hub");
+  #focusDrawer() {
+    const close = this.element.querySelector('[data-action="closeSceneDrawer"]');
+    if (!close) {
+      this._drawerSceneId = null;
+      return;
+    }
+    for (const section of this.element.querySelectorAll(".waifu-panels, .waifu-pill-nav")) section.inert = true;
+    close.focus();
   }
 
-  static #onOpenSceneDrawer(_event, target) {
+  static async #onOpenSceneDrawer(_event, target) {
     const sceneId = target.dataset.sceneId;
-    if (!sceneId) return;
+    if (!sceneId || this._busy || this._drawerSceneId) return;
     this._drawerSceneId = sceneId;
-    this.render({ parts: ["main"] });
+    const main = this.element.querySelector(".waifu-main");
+    try {
+      // Inspect a single scene without rebuilding large tables or losing drafts in other tabs.
+      const context = await this._prepareContext({ parts: ["drawer"] });
+      const html = await foundry.applications.handlebars.renderTemplate(
+        `modules/${MODULE_ID}/templates/partials/scene-drawer.hbs`, context
+      );
+      if (!main.isConnected || this._drawerSceneId !== sceneId) return;
+      main.insertAdjacentHTML("beforeend", html);
+      this.#focusDrawer();
+    } catch (error) {
+      this._drawerSceneId = null;
+      throw error;
+    }
   }
 
   static #onCloseSceneDrawer() {
     if (!this._drawerSceneId) return;
+    const id = this._drawerSceneId;
     this._drawerSceneId = null;
-    this.render({ parts: ["main"] });
+    this.element.querySelector(".waifu-drawer-backdrop")?.remove();
+    for (const section of this.element.querySelectorAll(".waifu-panels, .waifu-pill-nav")) section.inert = false;
+    this.element.querySelector(`[data-panel]:not([hidden]) [data-action="openSceneDrawer"][data-scene-id="${CSS.escape(id)}"]`)?.focus();
   }
 
   static #onCloseDrawerBackdrop(event, target) {
-    if (event.target !== target) return;
-    this._drawerSceneId = null;
-    this.render({ parts: ["main"] });
+    if (event.target === target) WaifuAuditApp.#onCloseSceneDrawer.call(this);
   }
 
   static #onToggleAutofixItem(_event, target) {
     const id = target.dataset.autofixId;
-    if (!id) return;
+    if (!id || this._busy) return;
     if (target.checked) this._autofixChecked.add(id);
     else this._autofixChecked.delete(id);
-    this.render({ parts: ["main"] });
+
+    const queue = target.closest(".waifu-card");
+    const selected = this._autofixChecked.size;
+    const total = queue.querySelectorAll("[data-autofix-id]").length;
+    queue.querySelector("[data-autofix-count]").textContent =
+      this._t("WAIFU.Autofix.SelectedCount", { selected, total });
+    queue.querySelector("[data-autofix-number]").textContent = String(selected);
+    queue.querySelector('[data-action="executeSelectedAutofixes"]').disabled = !selected;
   }
 
   static #onToggleAutofixBackupFirst(_event, target) {
@@ -1811,29 +1849,10 @@ export class WaifuAuditApp extends WaifuBaseApp {
     if (this._busy) return;
     const container = this.element?.querySelector("[data-thresholds-studio]");
     if (!container) return;
-    const t = readThresholdSettings();
-    const readVal = (name) => container.querySelector(`[data-threshold-field="${name}"]`);
-
-    const values = {
-      maxTextureResolution: Number(readVal("maxTextureResolution")?.value) || t.maxTextureResolution,
-      maxMegapixels: Number(readVal("maxMegapixels")?.value) || t.maxMegapixels,
-      maxAssetBytes: (Number(readVal("maxAssetMb")?.value) || 15) * 1024 * 1024,
-      maxWalls: Number(readVal("maxWalls")?.value) || t.maxWalls,
-      maxLights: Number(readVal("maxLights")?.value) || t.maxLights,
-      maxAnimations: Number(readVal("maxAnimations")?.value) || t.maxAnimations,
-      nearDuplicateWallTolerance: Number.isFinite(Number(readVal("nearDuplicateWallTolerance")?.value))
-        ? Math.max(0, Number(readVal("nearDuplicateWallTolerance").value))
-        : t.nearDuplicateWallTolerance,
-      maxSettingBytes: (Number(readVal("maxSettingKb")?.value) || 16) * 1024,
-      maxFlagBytes: (Number(readVal("maxFlagKb")?.value) || 32) * 1024,
-      webpQuality: Math.min(1, Math.max(0.5, Number(readVal("webpQuality")?.value) || 0.85)),
-      uuidMinAutoConfidence: Math.min(1, Math.max(0.75, Number(readVal("uuidMinAutoConfidence")?.value) || 1)),
-      maxChatMessages: Number(readVal("maxChatMessages")?.value) || t.maxChatMessages,
-      downscaleOnConvert: Boolean(readVal("downscaleOnConvert")?.checked),
-      skipLargerWebp: Boolean(readVal("skipLargerWebp")?.checked),
-      includeChatMessages: Boolean(readVal("includeChatMessages")?.checked)
-    };
-
+    const values = readThresholdEdits((name) =>
+      container.querySelector(`[data-threshold-field="${name}"]`)
+    );
+    if (!values) return;
     for (const [k, v] of Object.entries(values)) {
       await game.settings.set(MODULE_ID, k, v);
     }
@@ -1890,11 +1909,11 @@ export class WaifuAuditApp extends WaifuBaseApp {
         </label>
         <label class="waifu-settings-field">
           <span>${escapeHtml(this._t("WAIFU.Settings.MaxWalls.Name"))}</span>
-          <input type="number" name="maxWalls" min="10" step="10" value="${t.maxWalls}">
+          <input type="number" name="maxWalls" min="10" step="1" value="${t.maxWalls}">
         </label>
         <label class="waifu-settings-field">
           <span>${escapeHtml(this._t("WAIFU.Settings.MaxLights.Name"))}</span>
-          <input type="number" name="maxLights" min="1" step="5" value="${t.maxLights}">
+          <input type="number" name="maxLights" min="1" step="1" value="${t.maxLights}">
         </label>
         <label class="waifu-settings-field">
           <span>${escapeHtml(this._t("WAIFU.Settings.MaxAnimations.Name"))}</span>
@@ -1949,29 +1968,8 @@ export class WaifuAuditApp extends WaifuBaseApp {
           icon: "fa-solid fa-check",
           default: true,
           callback: (_ev, btn) => {
-            const el = btn.form?.elements;
-            return {
-              action: "save",
-              values: {
-                maxTextureResolution: Number(el?.maxTextureResolution?.value) || t.maxTextureResolution,
-                maxMegapixels: Number(el?.maxMegapixels?.value) || t.maxMegapixels,
-                maxAssetBytes: (Number(el?.maxAssetMb?.value) || 15) * 1024 * 1024,
-                maxWalls: Number(el?.maxWalls?.value) || t.maxWalls,
-                maxLights: Number(el?.maxLights?.value) || t.maxLights,
-                maxAnimations: Number(el?.maxAnimations?.value) || t.maxAnimations,
-                nearDuplicateWallTolerance: Number.isFinite(Number(el?.nearDuplicateWallTolerance?.value))
-                  ? Math.max(0, Number(el.nearDuplicateWallTolerance.value))
-                  : t.nearDuplicateWallTolerance,
-                maxSettingBytes: (Number(el?.maxSettingKb?.value) || 16) * 1024,
-                maxFlagBytes: (Number(el?.maxFlagKb?.value) || 32) * 1024,
-                webpQuality: Math.min(1, Math.max(0.5, Number(el?.webpQuality?.value) || 0.85)),
-                uuidMinAutoConfidence: Math.min(1, Math.max(0.75, Number(el?.uuidMinAutoConfidence?.value) || 1)),
-                maxChatMessages: Number(el?.maxChatMessages?.value) || t.maxChatMessages,
-                downscaleOnConvert: Boolean(el?.downscaleOnConvert?.checked),
-                skipLargerWebp: Boolean(el?.skipLargerWebp?.checked),
-                includeChatMessages: Boolean(el?.includeChatMessages?.checked)
-              }
-            };
+            const values = readThresholdEdits((name) => btn.form?.elements.namedItem(name));
+            return { action: "save", values };
           }
         },
         {
@@ -2001,19 +1999,19 @@ export class WaifuAuditApp extends WaifuBaseApp {
     }
   }
 
-  static #onSetSceneFilter(_event, target) {
-    this._filters.scenesTag = target.dataset.filter || "all";
-    this.render({ parts: ["main"] });
+  static #onResetFilters() {
+    const input = this.element.querySelector("[data-panel]:not([hidden]) [data-filter-input]");
+    if (!input) return;
+    input.value = "";
+    this._filters[`${this._activeTab}Query`] = "";
+    this._filters[`${this._activeTab}Tag`] = "all";
+    this.#applyDomFilters();
+    input.focus();
   }
 
-  static #onSetUuidFilter(_event, target) {
-    this._filters.uuidsTag = target.dataset.filter || "all";
-    this.render({ parts: ["main"] });
-  }
-
-  static #onSetStorageFilter(_event, target) {
-    this._filters.storageTag = target.dataset.filter || "all";
-    this.render({ parts: ["main"] });
+  static #onSetFilter(_event, target) {
+    this._filters[`${this._activeTab}Tag`] = target.dataset.filter || "all";
+    this.#applyDomFilters();
   }
 
   static #onSortTable(_event, target) {
@@ -2079,7 +2077,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
             update(
               pct,
               `${this._t("WAIFU.Progress.ConvertingWebp")} (${info.current}/${info.total})`,
-              `${info.sceneName || ""} · ${info.src || ""}`
+              `${info.sceneName || ""} · ${info.detail || ""}`
             );
           }
         });
@@ -2360,7 +2358,12 @@ export class WaifuAuditApp extends WaifuBaseApp {
       }
     }
 
-    if (patchedIds.length > 0 || operations.length > 1) {
+    if (patchedIds.length < operations.length) {
+      ui.notifications.warn(this._t("WAIFU.Notifications.UuidSkipped", {
+        count: operations.length - patchedIds.length
+      }));
+    }
+    if (patchedIds.length > 0) {
       if (singleMessageKey && operations.length === 1 && updated > 0) {
         ui.notifications.info(
           this._t(singleMessageKey, { doc: operations[0].occurrence.targetDocName })
@@ -2396,6 +2399,13 @@ export class WaifuAuditApp extends WaifuBaseApp {
     );
   }
 
+  #candidateSource(item) {
+    if (item.sourceLabel === "World" && !item.uuid.startsWith("Compendium.")) {
+      return this._t("WAIFU.Uuids.World");
+    }
+    return item.sourceLabel;
+  }
+
   static async #onPickUuidManual(_event, target) {
     if (!this._report || this._busy) return;
     const occId = target.dataset.occId;
@@ -2406,9 +2416,9 @@ export class WaifuAuditApp extends WaifuBaseApp {
     const initialQuery = occurrence.label || "";
     const content = `
       <div style="display:grid;gap:8px;">
-        <div class="waifu-mono">${escapeHtml(occurrence.rawUuid)} (${escapeHtml(occurrence.targetDocType || "Any")})</div>
-        <div style="display:flex;gap:6px;">
-          <input type="search" data-manual-search value="${escapeHtml(initialQuery)}" placeholder="${escapeHtml(this._t("WAIFU.Uuids.ManualSearchPlaceholder"))}" style="flex:1;">
+        <div class="waifu-mono">${escapeHtml(occurrence.rawUuid)} (${escapeHtml(occurrence.targetDocType || this._t("WAIFU.Uuids.AnyTypeLabel"))})</div>
+        <div class="waifu-toolbar">
+          <input type="search" data-manual-search value="${escapeHtml(initialQuery)}" placeholder="${escapeHtml(this._t("WAIFU.Uuids.ManualSearchPlaceholder"))}" style="flex:1 1 12rem;min-width:0;">
           <label class="waifu-check-pill"><input type="checkbox" data-manual-anytype> ${escapeHtml(this._t("WAIFU.Uuids.AnyTypeLabel"))}</label>
         </div>
         <div class="waifu-modal-list" data-manual-results></div>
@@ -2437,7 +2447,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
                     `<div class="waifu-modal-row">
                       <div class="waifu-cell-stack">
                         <strong>${escapeHtml(item.name)}</strong>
-                        <span class="waifu-mono">${escapeHtml(item.docType)} • ${escapeHtml(item.sourceLabel)} • ${escapeHtml(item.uuid)}</span>
+                        <span class="waifu-mono">${escapeHtml(item.docType)} • ${escapeHtml(this.#candidateSource(item))} • ${escapeHtml(item.uuid)}</span>
                       </div>
                       <button type="button" class="waifu-btn is-sm is-primary" data-pick-uuid="${escapeHtml(item.uuid)}" data-pick-name="${escapeHtml(item.name)}">${escapeHtml(this._t("WAIFU.Uuids.BtnApply"))}</button>
                     </div>`
@@ -2480,7 +2490,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
     if (!this._report || this._busy) return;
     const occId = target.dataset.occId;
     const occurrence = this.#getAllReportUuids().find((item) => item.id === occId);
-    if (!occurrence) return;
+    if (!occurrence || !canUnlink(occurrence)) return;
 
     await this.#runUuidBatchPatch(
       [{ occurrence, action: { mode: "unlink" } }],
@@ -2528,7 +2538,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
 
   static async #onBatchUnlinkNoMatch() {
     if (!this._report || this._busy) return;
-    const targets = this._report.uuids.items.filter((item) => !item.bestCandidate);
+    const targets = this._report.uuids.items.filter(isUnmatchedLink);
     if (!targets.length) {
       ui.notifications.info(this._t("WAIFU.Notifications.NothingToFix"));
       return;
@@ -3459,12 +3469,10 @@ export class WaifuAuditApp extends WaifuBaseApp {
   static async #onReplaceSelectedUuids() {
     if (!this._report || this._busy || !this._selection.uuids.size) return;
     const selected = this.#getAllReportUuids().filter((u) => this._selection.uuids.has(u.id));
+    const choices = this.#uuidChoices();
     const operations = [];
     for (const occurrence of selected) {
-      const selectEl = this.element?.querySelector(
-        `select[data-uuid-select="${CSS.escape(occurrence.id)}"]`
-      );
-      const chosenUuid = selectEl?.value || occurrence.bestCandidate?.uuid;
+      const chosenUuid = choices.get(occurrence.id) || occurrence.bestCandidate?.uuid;
       if (!chosenUuid) continue;
       const matchedCandidate =
         occurrence.candidates?.find((c) => c.uuid === chosenUuid) ?? occurrence.bestCandidate;
@@ -3501,7 +3509,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
 
   static async #onUnlinkSelectedUuids() {
     if (!this._report || this._busy || !this._selection.uuids.size) return;
-    const selected = this.#getAllReportUuids().filter((u) => this._selection.uuids.has(u.id));
+    const selected = this.#getAllReportUuids().filter((u) => this._selection.uuids.has(u.id) && canUnlink(u));
     if (!selected.length) return;
 
     const res = await this._confirmAction(

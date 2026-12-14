@@ -256,6 +256,7 @@ Hooks.once("init", () => {
     `modules/${MODULE_ID}/templates/entity-masthead.hbs`,
     `modules/${MODULE_ID}/templates/entity-main.hbs`,
     `modules/${MODULE_ID}/templates/partials/busy-overlay.hbs`,
+    `modules/${MODULE_ID}/templates/partials/filter-status.hbs`,
     `modules/${MODULE_ID}/templates/partials/view-hub.hbs`,
     `modules/${MODULE_ID}/templates/partials/view-health.hbs`,
     `modules/${MODULE_ID}/templates/partials/view-autofix.hbs`,

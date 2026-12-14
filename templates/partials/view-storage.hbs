@@ -30,6 +30,7 @@
       placeholder="{{localize 'WAIFU.Storage.SearchPlaceholder'}}"
       data-filter-input="storage"
     >
+    <kbd aria-hidden="true">/</kbd>
   </div>
 
   <div class="waifu-filters" role="group" aria-label="{{localize 'WAIFU.Tabs.Storage'}}">
@@ -55,6 +56,7 @@
     </button>
   </div>
 </div>
+{{> "modules/waifu/templates/partials/filter-status.hbs"}}
 
 <section class="waifu-card">
   <div class="waifu-card-head">

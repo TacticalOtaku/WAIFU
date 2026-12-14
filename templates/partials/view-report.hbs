@@ -94,11 +94,11 @@
     <div class="waifu-threshold-grid">
       <label class="waifu-threshold-cell">
         <span>{{localize "WAIFU.Settings.MaxTextureResolution.Name"}}</span>
-        <input type="number" data-threshold-field="maxTextureResolution" min="256" step="256" value="{{thresholds.maxTextureResolution}}">
+        <input type="number" data-threshold-field="maxTextureResolution" min="256" step="256" value="{{inlineThresholds.maxTextureResolution}}">
       </label>
       <label class="waifu-threshold-cell">
         <span>{{localize "WAIFU.Settings.MaxMegapixels.Name"}}</span>
-        <input type="number" data-threshold-field="maxMegapixels" min="1" step="1" value="{{thresholds.maxMegapixels}}">
+        <input type="number" data-threshold-field="maxMegapixels" min="1" step="1" value="{{inlineThresholds.maxMegapixels}}">
       </label>
       <label class="waifu-threshold-cell">
         <span>{{localize "WAIFU.Studio.MaxAssetMb"}}</span>
@@ -106,23 +106,23 @@
       </label>
       <label class="waifu-threshold-cell">
         <span>{{localize "WAIFU.Settings.MaxWalls.Name"}}</span>
-        <input type="number" data-threshold-field="maxWalls" min="10" step="10" value="{{thresholds.maxWalls}}">
+        <input type="number" data-threshold-field="maxWalls" min="10" step="1" value="{{inlineThresholds.maxWalls}}">
       </label>
       <label class="waifu-threshold-cell">
         <span>{{localize "WAIFU.Settings.MaxLights.Name"}}</span>
-        <input type="number" data-threshold-field="maxLights" min="1" step="5" value="{{thresholds.maxLights}}">
+        <input type="number" data-threshold-field="maxLights" min="1" step="1" value="{{inlineThresholds.maxLights}}">
       </label>
       <label class="waifu-threshold-cell">
         <span>{{localize "WAIFU.Settings.MaxAnimations.Name"}}</span>
-        <input type="number" data-threshold-field="maxAnimations" min="1" step="1" value="{{thresholds.maxAnimations}}">
+        <input type="number" data-threshold-field="maxAnimations" min="1" step="1" value="{{inlineThresholds.maxAnimations}}">
       </label>
       <label class="waifu-threshold-cell">
         <span>{{localize "WAIFU.Settings.NearDuplicateWallTolerance.Name"}}</span>
-        <input type="number" data-threshold-field="nearDuplicateWallTolerance" min="0" max="10" step="1" value="{{thresholds.nearDuplicateWallTolerance}}">
+        <input type="number" data-threshold-field="nearDuplicateWallTolerance" min="0" max="10" step="1" value="{{inlineThresholds.nearDuplicateWallTolerance}}">
       </label>
       <label class="waifu-threshold-cell">
         <span>{{localize "WAIFU.Settings.WebpQuality.Name"}}</span>
-        <input type="number" data-threshold-field="webpQuality" min="0.5" max="1" step="0.05" value="{{thresholds.webpQuality}}">
+        <input type="number" data-threshold-field="webpQuality" min="0.5" max="1" step="0.05" value="{{inlineThresholds.webpQuality}}">
       </label>
       <label class="waifu-threshold-cell">
         <span>{{localize "WAIFU.Studio.MaxSettingKb"}}</span>
@@ -134,11 +134,11 @@
       </label>
       <label class="waifu-threshold-cell">
         <span>{{localize "WAIFU.Settings.UuidMinAutoConfidence.Name"}}</span>
-        <input type="number" data-threshold-field="uuidMinAutoConfidence" min="0.75" max="1" step="0.05" value="{{thresholds.uuidMinAutoConfidence}}">
+        <input type="number" data-threshold-field="uuidMinAutoConfidence" min="0.75" max="1" step="0.05" value="{{inlineThresholds.uuidMinAutoConfidence}}">
       </label>
       <label class="waifu-threshold-cell">
         <span>{{localize "WAIFU.Settings.MaxChatMessages.Name"}}</span>
-        <input type="number" data-threshold-field="maxChatMessages" min="100" step="100" value="{{thresholds.maxChatMessages}}">
+        <input type="number" data-threshold-field="maxChatMessages" min="100" step="100" value="{{inlineThresholds.maxChatMessages}}">
       </label>
     </div>
 
@@ -146,21 +146,21 @@
       <label class="waifu-switch-row">
         <span>{{localize "WAIFU.Settings.SkipLargerWebp.Name"}}</span>
         <span class="waifu-switch">
-          <input type="checkbox" data-threshold-field="skipLargerWebp" {{#if thresholds.skipLargerWebp}}checked{{/if}}>
+          <input type="checkbox" data-threshold-field="skipLargerWebp" {{#if inlineThresholds.skipLargerWebp}}checked{{/if}}>
           <span class="waifu-switch-track"><span class="waifu-switch-thumb"></span></span>
         </span>
       </label>
       <label class="waifu-switch-row">
         <span>{{localize "WAIFU.Settings.DownscaleOnConvert.Name"}}</span>
         <span class="waifu-switch">
-          <input type="checkbox" data-threshold-field="downscaleOnConvert" {{#if thresholds.downscaleOnConvert}}checked{{/if}}>
+          <input type="checkbox" data-threshold-field="downscaleOnConvert" {{#if inlineThresholds.downscaleOnConvert}}checked{{/if}}>
           <span class="waifu-switch-track"><span class="waifu-switch-thumb"></span></span>
         </span>
       </label>
       <label class="waifu-switch-row">
         <span>{{localize "WAIFU.Settings.IncludeChatMessages.Name"}}</span>
         <span class="waifu-switch">
-          <input type="checkbox" data-threshold-field="includeChatMessages" {{#if thresholds.includeChatMessages}}checked{{/if}}>
+          <input type="checkbox" data-threshold-field="includeChatMessages" {{#if inlineThresholds.includeChatMessages}}checked{{/if}}>
           <span class="waifu-switch-track"><span class="waifu-switch-thumb"></span></span>
         </span>
       </label>

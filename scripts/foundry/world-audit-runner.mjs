@@ -8,7 +8,7 @@ import {
   MODULE_ID,
   WORLD_FLAG_COLLECTIONS
 } from "../constants.mjs";
-import { createAuditReport } from "../core/report.mjs";
+import { buildComparisonFromHistory, createAuditReport } from "../core/report.mjs";
 import { auditEntityBatch } from "../core/entity-audit.mjs";
 import { auditScenes, collectSceneImageSlots } from "../core/scene-audit.mjs";
 import {
@@ -55,7 +55,8 @@ export function readThresholdSettings() {
   };
   const readBool = (key, fallback) => {
     try {
-      return Boolean(game.settings.get(MODULE_ID, key));
+      const value = game.settings.get(MODULE_ID, key);
+      return typeof value === "boolean" ? value : fallback;
     } catch {
       return fallback;
     }
@@ -626,26 +627,7 @@ export async function runWorldAudit(overrides = {}, runtimeOptions = {}) {
   onProgress?.({ phase: "scenes" });
   const sceneSnapshots = buildSceneSnapshots();
   const extraMedia = collectExtraMediaEntries(sceneSnapshots);
-  const uniqueSources = new Set();
-  for (const sc of sceneSnapshots) {
-    for (const slot of collectSceneImageSlots(sc)) {
-      uniqueSources.add(slot.src);
-    }
-    for (const t of sc.tokens ?? []) {
-      if (t.textureSrc) uniqueSources.add(t.textureSrc);
-    }
-    for (const d of sc.drawings ?? []) {
-      if (d.src) uniqueSources.add(d.src);
-    }
-    for (const s of sc.sounds ?? []) {
-      if (s.path) uniqueSources.add(s.path);
-    }
-  }
-  for (const entry of extraMedia.entries) {
-    uniqueSources.add(entry.src);
-  }
-
-  const assetMetaMap = await probeMediaBatch(uniqueSources, {
+  const assetMetaMap = await probeMediaBatch(extraMedia.referencedPaths, {
     concurrency: 6,
     signal,
     onProgress: (info) =>
@@ -668,9 +650,12 @@ export async function runWorldAudit(overrides = {}, runtimeOptions = {}) {
 
   onProgress?.({ phase: "uuids" });
   const worldDocs = buildExtendedWorldDocs(sceneSnapshots);
-  const catalog = buildCandidateCatalog();
+  let catalog;
   const uuidsReport = await auditUuidReferences(worldDocs, {
-    catalog,
+    signal,
+    get catalog() {
+      return catalog ??= buildCandidateCatalog();
+    },
     ignoredOccurrenceIds: new Set(ignoreRules.uuids),
     minAutoConfidence: thresholds.uuidMinAutoConfidence,
     hasPack: (packId) => Boolean(game.packs?.has?.(packId)),
@@ -702,6 +687,7 @@ export async function runWorldAudit(overrides = {}, runtimeOptions = {}) {
     }
   });
 
+  signal?.throwIfAborted();
   onProgress?.({ phase: "storage" });
   const packageContext = {
     activeModuleIds,
@@ -746,6 +732,7 @@ export async function runWorldAudit(overrides = {}, runtimeOptions = {}) {
   const worldId = game.world?.id ?? "world";
   const unusedOptimizedFiles = await findUnusedOptimizedFiles(worldId, extraMedia.referencedPaths);
 
+  signal?.throwIfAborted();
   const extras = auditWorldHealthExtras({
     chatMessagesCount: chatMessages.length,
     chatBytes,
@@ -786,20 +773,16 @@ export async function runWorldAudit(overrides = {}, runtimeOptions = {}) {
       totalIssues: draftReport.summary.totalIssues,
       reclaimableBytes: draftReport.statistics.storageStats.totalReclaimableBytes
     });
-    const finalReport = createAuditReport({
-      meta,
-      thresholds,
-      scenes: scenesReport,
-      uuids: uuidsReport,
-      settings: settingsReport,
-      flags: flagsReport,
-      extras,
-      history
-    });
+    // History changes the comparison only. Keep the same statistics and scan timestamp.
+    draftReport.history = history;
+    const comparison = buildComparisonFromHistory(
+      draftReport.summary, draftReport.statistics, history, draftReport.generatedAt
+    );
+    if (comparison) draftReport.comparison = comparison;
+    else delete draftReport.comparison;
     if (runtimeOptions?.persistReport !== false) {
-      await saveLastAuditReport(finalReport);
+      await saveLastAuditReport(draftReport);
     }
-    return finalReport;
   }
 
   return draftReport;

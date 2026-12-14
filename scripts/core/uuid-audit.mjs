@@ -443,7 +443,7 @@ export function collectUuidOccurrences(worldDocs) {
             rootDocId,
             rootDocName,
             rootUuid,
-            targetDocType,
+            sourceDocType: targetDocType,
             targetDocId,
             targetDocName,
             targetUuid,
@@ -454,6 +454,7 @@ export function collectUuidOccurrences(worldDocs) {
             loreframeTemplate: blockSpan?.templateId ?? null,
             syntax: ref.syntax,
             rawMatch: ref.rawMatch,
+            index: ref.index,
             rawUuid: ref.rawUuid,
             label: ref.label,
             ...parsed
@@ -823,6 +824,7 @@ export function searchUuidCatalog(query, catalog = [], options = {}) {
  *   hasPack?: (packId: string) => boolean,
  *   catalog?: Array<Object>,
  *   ignoredOccurrenceIds?: Set<string>,
+ *   signal?: AbortSignal,
  *   minAutoConfidence?: number
  * }} hooks
  * @returns {Promise<Object>}
@@ -831,6 +833,15 @@ export async function auditUuidReferences(worldDocs, hooks) {
   const occurrences = collectUuidOccurrences(worldDocs);
   const resolveCache = new Map();
   const anchorCache = new Map();
+  // Ranking depends only on the requested document type and normalized label.
+  const rankings = new Map();
+  const candidatesFor = (occ) => {
+    const query = normalizeForMatch(occ.label || occ.anchor || "");
+    if (!query) return [];
+    const key = JSON.stringify([occ.targetDocType, query]);
+    if (!rankings.has(key)) rankings.set(key, findUuidCandidates(occ, hooks?.catalog));
+    return rankings.get(key);
+  };
   const ignoredIds =
     hooks?.ignoredOccurrenceIds instanceof Set
       ? hooks.ignoredOccurrenceIds
@@ -847,9 +858,17 @@ export async function auditUuidReferences(worldDocs, hooks) {
     }
   };
 
+  let lastYield = performance.now();
   for (const occ of occurrences) {
+    if (hooks?.signal) {
+      if (performance.now() - lastYield > 16) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        lastYield = performance.now();
+      }
+      hooks.signal.throwIfAborted();
+    }
     if (!occ.validSyntax) {
-      const candidates = findUuidCandidates(occ, hooks?.catalog);
+      const candidates = candidatesFor(occ);
       pushBroken({
         ...occ,
         reason: "malformed",
@@ -861,7 +880,7 @@ export async function auditUuidReferences(worldDocs, hooks) {
     }
 
     if (occ.isCompendium && occ.packId && hooks?.hasPack && !hooks.hasPack(occ.packId)) {
-      const candidates = findUuidCandidates(occ, hooks?.catalog);
+      const candidates = candidatesFor(occ);
       pushBroken({
         ...occ,
         reason: "missing-pack",
@@ -922,7 +941,7 @@ export async function auditUuidReferences(worldDocs, hooks) {
       if (parentExists) reason = "missing-embedded";
     }
 
-    const candidates = findUuidCandidates(occ, hooks?.catalog);
+    const candidates = candidatesFor(occ);
     pushBroken({
       ...occ,
       reason,
@@ -997,7 +1016,7 @@ export function summarizeUuidAudit(
 /**
  * Rewrite or unlink a specific broken reference inside a text string.
  * @param {string} text
- * @param {{ syntax: string, rawUuid: string, label?: string, rawMatch?: string }} ref
+ * @param {{ syntax: string, rawUuid: string, label?: string, rawMatch?: string, index?: number }} ref
  * @param {{ mode: "replace" | "unlink", newUuid?: string, newLabel?: string }} action
  * @returns {string}
  */
@@ -1010,67 +1029,39 @@ export function patchStringUuidReference(text, ref, action) {
     return "";
   }
 
-  if (ref.syntax === "from-uuid") {
-    FROM_UUID_CALL_REGEX.lastIndex = 0;
-    return text.replace(FROM_UUID_CALL_REGEX, (full, quote, uuidInside) => {
-      if (uuidInside.trim() !== ref.rawUuid) return full;
-      if (action.mode === "replace" && action.newUuid) {
-        return full.replace(`${quote}${uuidInside}${quote}`, `${quote}${action.newUuid}${quote}`);
-      }
-      return full;
-    });
-  }
+  // Re-read the complete token, including its label. Earlier edits can shift
+  // offsets, but an ambiguous or changed token must never be guessed.
+  const matches = extractUuidReferencesFromText(text, { allowFromUuidCall: ref.syntax === "from-uuid" })
+    .filter((entry) => entry.syntax === ref.syntax && entry.rawUuid === ref.rawUuid &&
+      (!ref.rawMatch || entry.rawMatch === ref.rawMatch));
+  const match = matches.length === 1 ? matches[0] : matches.find((entry) => entry.index === ref.index);
+  if (!match) return text;
 
-  if (ref.syntax === "enricher") {
-    ENRICHER_REGEX.lastIndex = 0;
-    return text.replace(ENRICHER_REGEX, (full, uuidInside, labelInside) => {
-      if (uuidInside.trim() !== ref.rawUuid) return full;
-      if (action.mode === "replace" && action.newUuid) {
-        const nextLabel =
-          action.newLabel && String(action.newLabel).trim()
-            ? String(action.newLabel).trim()
-            : labelInside;
-        return nextLabel !== undefined
-          ? `@UUID[${action.newUuid}]{${nextLabel}}`
-          : `@UUID[${action.newUuid}]`;
-      }
-      if (action.mode === "unlink") {
-        const cleanLabel = (labelInside ?? "").trim();
-        return cleanLabel || uuidInside.trim();
-      }
-      return full;
-    });
+  const { index, rawMatch } = match;
+  const newLabel = String(action.newLabel ?? "").trim();
+  let replacement = rawMatch;
+  if (action.mode === "unlink") {
+    if (ref.syntax === "from-uuid") return text;
+    replacement = match.label || match.rawUuid;
+  } else if (action.mode === "replace" && action.newUuid) {
+    if (ref.syntax === "from-uuid") {
+      replacement = rawMatch.replace(FROM_UUID_CALL_REGEX, (full, quote, uuid) =>
+        full.replace(quote + uuid + quote, () => quote + action.newUuid + quote)
+      );
+    } else if (ref.syntax === "enricher") {
+      const suffix = newLabel ? `{${newLabel}}` : rawMatch.slice(rawMatch.indexOf("]") + 1);
+      replacement = `@UUID[${action.newUuid}]${suffix}`;
+    } else if (ref.syntax === "html-link") {
+      replacement = rawMatch.replace(HTML_DATA_UUID_REGEX, (full, quote, uuid, innerHtml) => {
+        const updated = full.replace(`data-uuid=${quote}${uuid}${quote}`, () => `data-uuid=${quote}${action.newUuid}${quote}`);
+        if (!newLabel) return updated;
+        const safeLabel = newLabel.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+        const icon = innerHtml.match(/^(\s*<i\b[^>]*>[\s\S]*?<\/i>\s*)/i)?.[1] ?? "";
+        return updated.replace(`>${innerHtml}</a>`, () => `>${icon}${safeLabel}</a>`);
+      });
+    }
   }
-
-  if (ref.syntax === "html-link") {
-    HTML_DATA_UUID_REGEX.lastIndex = 0;
-    return text.replace(HTML_DATA_UUID_REGEX, (full, quote, uuidAttr, innerHtml) => {
-      if (uuidAttr.trim() !== ref.rawUuid) return full;
-      if (action.mode === "replace" && action.newUuid) {
-        let updated = full.replace(
-          `data-uuid=${quote}${uuidAttr}${quote}`,
-          `data-uuid=${quote}${action.newUuid}${quote}`
-        );
-        if (action.newLabel && String(action.newLabel).trim()) {
-          const safeLabel = String(action.newLabel)
-            .trim()
-            .replaceAll("&", "&amp;")
-            .replaceAll("<", "&lt;")
-            .replaceAll(">", "&gt;");
-          const iconPrefix = innerHtml.match(/^(\s*<i\b[^>]*>[\s\S]*?<\/i>\s*)/i)?.[1] ?? "";
-          updated = updated.replace(`>${innerHtml}</a>`, `>${iconPrefix}${safeLabel}</a>`);
-        }
-        return updated;
-      }
-      if (action.mode === "unlink") {
-        const plain = stripTags(innerHtml);
-        return plain || uuidAttr.trim();
-      }
-      return full;
-    });
-  }
-
-  return text;
+  return text.slice(0, index) + replacement + text.slice(index + rawMatch.length);
 }
 
 /**
@@ -1083,30 +1074,28 @@ export function patchStringUuidReference(text, ref, action) {
  * @returns {unknown}
  */
 export function applyPatchAtPath(rootValue, pathSegments, ref, action) {
+  // Return the original value on a stale path or a no-op, so the caller
+  // skips the document write and leaves the finding in the report.
+  if (!pathSegments.length) {
+    return typeof rootValue === "string" ? patchStringUuidReference(rootValue, ref, action) : rootValue;
+  }
+  let current = rootValue;
+  for (const key of pathSegments) {
+    if (!current || typeof current !== "object" || !Object.hasOwn(current, key)) return rootValue;
+    current = current[key];
+  }
+  if (typeof current !== "string") return rootValue;
+  const patched = patchStringUuidReference(current, ref, action);
+  if (patched === current) return rootValue;
+
   const cloned = structuredClone(rootValue);
-  if (!pathSegments.length) return cloned;
-
-  let cursor = cloned;
-  for (let i = 0; i < pathSegments.length - 1; i += 1) {
-    if (cursor == null || typeof cursor !== "object") return cloned;
-    cursor = cursor[pathSegments[i]];
-  }
-
-  const leafKey = pathSegments[pathSegments.length - 1];
-  if (cursor == null || typeof cursor !== "object") return cloned;
-
-  const current = cursor[leafKey];
-  if (typeof current !== "string") return cloned;
-
+  const cursor = pathSegments.slice(0, -1).reduce((obj, key) => obj[key], cloned);
+  const leafKey = pathSegments.at(-1);
   if (ref.syntax === "bare-uuid" && action.mode === "unlink") {
-    if (Array.isArray(cursor) && typeof leafKey === "number") {
-      cursor.splice(leafKey, 1);
-    } else {
-      cursor[leafKey] = null;
-    }
-    return cloned;
+    if (Array.isArray(cursor) && typeof leafKey === "number") cursor.splice(leafKey, 1);
+    else cursor[leafKey] = null;
+  } else {
+    cursor[leafKey] = patched;
   }
-
-  cursor[leafKey] = patchStringUuidReference(current, ref, action);
   return cloned;
 }

@@ -379,7 +379,10 @@ export function getChartLabels(lang = "en") {
         scenes: "Сцены",
         assets: "Текстуры",
         uuids: "Ссылки @UUID",
-        settings: "World Settings",
+        settings: "Настройки",
+        media: "Текстуры PNG",
+        brokenMedia: "Недоступные медиафайлы",
+        chat: "История чата",
         flags: "Флаги док-тов"
       },
       formats: {
@@ -390,9 +393,9 @@ export function getChartLabels(lang = "en") {
         assetsUnit: "текстур"
       },
       uuids: {
-        valid: "Валидные ссылки",
+        valid: "Рабочие ссылки",
         exact: "Точная замена",
-        fuzzy: "Кандидат (похож.)",
+        fuzzy: "Похожее название",
         unmatched: "Без замены",
         refsUnit: "ссылок",
         journals: "Журналы",
@@ -424,6 +427,9 @@ export function getChartLabels(lang = "en") {
       assets: "Assets",
       uuids: "@UUID Links",
       settings: "World Settings",
+      media: "PNG textures",
+      brokenMedia: "Missing media",
+      chat: "Chat history",
       flags: "Document Flags"
     },
     formats: {
@@ -677,6 +683,8 @@ export function buildReportCharts(report, stats, lang = "en") {
     media: "warning",
     uuids: "arcane",
     settings: "info",
+    brokenMedia: "critical",
+    chat: "warning",
     flags: "accent"
   };
   const penaltySegments = scoreBreakdown.categories
@@ -688,11 +696,11 @@ export function buildReportCharts(report, stats, lang = "en") {
       tone: penaltyColors[c.id] ?? "warning"
     }));
   const penaltyBarHtml = penaltySegments.length
-    ? renderStackedBarHtml(penaltySegments, { ariaLabel: "Score penalties" })
+    ? renderStackedBarHtml(penaltySegments, { ariaLabel: lang === "ru" ? "Штрафы к индексу" : "Score penalties" })
     : "";
   const penaltyCompactBarHtml = renderCompactBarHtml(penaltySegments, {
     totalMax: 100,
-    ariaLabel: "Score penalties"
+    ariaLabel: lang === "ru" ? "Штрафы к индексу" : "Score penalties"
   });
 
   // 4. Texture Format Donut + Stacked Bar
@@ -776,7 +784,7 @@ export function buildReportCharts(report, stats, lang = "en") {
     uuidStats.topOffendingDocs.slice(0, 6).map((d) => ({
       label: d.rootDocName,
       value: d.count,
-      displayValue: d.exactCount > 0 ? `${d.count} (${d.exactCount} exact)` : String(d.count),
+      displayValue: d.exactCount > 0 ? `${d.count} (${d.exactCount} ${lang === "ru" ? "точных" : "exact"})` : String(d.count),
       tone: d.criticalCount > 0 ? "critical" : "warning"
     })),
     { emptyLabel: uuidStats.totalScanned > 0 ? L.noBrokenUuids : L.emptyUuids }
@@ -801,38 +809,14 @@ export function buildReportCharts(report, stats, lang = "en") {
     L.domains.settings,
     { emptyLabel: L.emptyStorage }
   );
-  const storageStateBarHtml = renderStackedBarHtml(
-    [
-      {
-        label: L.storage.retained,
-        value: Math.max(0, storageStats.totalTrackedBytes - storageStats.totalReclaimableBytes),
-        displayValue: formatBytes(
-          Math.max(0, storageStats.totalTrackedBytes - storageStats.totalReclaimableBytes)
-        ),
-        tone: "ok"
-      },
-      {
-        label: L.storage.reclaimable,
-        value: storageStats.totalReclaimableBytes,
-        displayValue: storageStats.formattedReclaimableTotal,
-        tone: "critical"
-      }
-    ],
-    { ariaLabel: L.storage.reclaimable }
-  );
-
-  const storageCompactSegments = storageStats.settingsByState.map((st) => ({
-    label: L.storage[st.state] ?? st.state,
-    value: st.bytes,
-    displayValue: st.formattedSize,
-    tone: stateTone[st.state] ?? "accent"
-  }));
-  if (storageStats.totalFlagsBytes > 0 && storageStats.reclaimableFlagsBytes > 0) {
-    storageCompactSegments[3].value += storageStats.reclaimableFlagsBytes;
-  }
-  const storageCompactBarHtml = renderCompactBarHtml(storageCompactSegments, {
-    ariaLabel: L.domains.settings
-  });
+  const retainedBytes = Math.max(0, storageStats.totalTrackedBytes - storageStats.totalReclaimableBytes);
+  const storageBreakdown = [
+    { label: L.storage.retained, value: retainedBytes, displayValue: formatBytes(retainedBytes), tone: "ok" },
+    { label: L.storage.reclaimable, value: storageStats.totalReclaimableBytes,
+      displayValue: storageStats.formattedReclaimableTotal, tone: "critical" }
+  ];
+  const storageStateBarHtml = renderStackedBarHtml(storageBreakdown, { ariaLabel: L.storage.reclaimable });
+  const storageCompactBarHtml = renderCompactBarHtml(storageBreakdown, { ariaLabel: L.storage.reclaimable });
 
   // 10. Top Namespaces Horizontal Bars
   const topNamespacesSvg = renderHorizontalBarChartSvg(

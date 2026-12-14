@@ -3,7 +3,7 @@
     <section class="waifu-card">
       <div class="waifu-card-head">
         <h3>{{localize "WAIFU.Charts.UuidIntegrity"}}</h3>
-        <span class="waifu-mini-metric is-ok">{{stats.uuidStats.validPercent}}% OK</span>
+        <span class="waifu-mini-metric {{#if uuids.brokenCount}}is-warning{{else}}is-ok{{/if}}">{{stats.uuidStats.validPercent}}% {{localize "WAIFU.Hub.ValidWord"}}</span>
       </div>
       {{{charts.uuidBarHtml}}}
       <div class="waifu-inline-stats">
@@ -35,11 +35,12 @@
       placeholder="{{localize 'WAIFU.Uuids.SearchPlaceholder'}}"
       data-filter-input="uuids"
     >
+    <kbd aria-hidden="true">/</kbd>
   </div>
 
   <div class="waifu-toolbar-tools">
-    <label class="waifu-check-pill">
-      <input type="checkbox" data-action="toggleUpdateUuidLabel" {{#if updateUuidLabel}}checked{{/if}}>
+    <label class="waifu-check-pill" title="{{localize 'WAIFU.Uuids.UpdateLabelHint'}}">
+      <input type="checkbox" data-action="toggleUpdateUuidLabel" {{#if busy}}disabled{{/if}} {{#if updateUuidLabel}}checked{{/if}}>
       <span>{{localize "WAIFU.Uuids.UpdateLabelOption"}}</span>
     </label>
     <button
@@ -76,6 +77,7 @@
     >{{this.label}}</button>
   {{/each}}
 </div>
+{{> "modules/waifu/templates/partials/filter-status.hbs"}}
 
 {{#if uuidRows.length}}
   <div class="waifu-selection-bar" data-selection-bar="uuids" hidden>
@@ -198,13 +200,15 @@
                   data-occ-id="{{this.id}}"
                   {{#if @root.busy}}disabled{{/if}}
                 >{{localize "WAIFU.Uuids.BtnPickManual"}}</button>
-                <button
-                  type="button"
-                  class="waifu-btn is-sm"
-                  data-action="unlinkSingleUuid"
-                  data-occ-id="{{this.id}}"
-                  {{#if @root.busy}}disabled{{/if}}
-                >{{localize "WAIFU.Uuids.BtnUnlink"}}</button>
+                {{#if this.canUnlink}}
+                  <button
+                    type="button"
+                    class="waifu-btn is-sm"
+                    data-action="unlinkSingleUuid"
+                    data-occ-id="{{this.id}}"
+                    {{#if @root.busy}}disabled{{/if}}
+                  >{{localize "WAIFU.Uuids.BtnUnlink"}}</button>
+                {{/if}}
                 <button
                   type="button"
                   class="waifu-btn is-sm"

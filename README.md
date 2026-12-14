@@ -40,7 +40,7 @@ WAIFU scans your Foundry VTT world and scores overall health (`0–100%`). It tr
 The first time you open WAIFU with no saved data, it runs a world scan automatically and saves the result. Later opens load that saved report instead of scanning again, and cleanups patch the report in place. When you want fresh numbers after manual edits or module changes, start a scan from the header button.
 
 > [!NOTE]
-> Built for Foundry VTT v14 (multi-level `Scene.levels`, `ApplicationV2`, and Loreframe journal blocks) with full English and Russian localization. Styled to match AIM: Actor Window with Night and Parchment themes, six accents, and bundled Onest Variable fonts.
+> Built for Foundry VTT v14 (multi-level `Scene.levels`, `ApplicationV2`, and Loreframe journal blocks) with full English and Russian localization. The interface shares its typography and palette with Bestiary Journal and Build-n-Action.
 
 ---
 
@@ -59,17 +59,22 @@ GMs can launch WAIFU from four places:
 
 ## Workspace
 
-The UI uses a hub-and-drilldown layout: a compact header, a bento hub grid, and in-place views with slide-over scene drawers. Below `860 px` width, the grid collapses into stacked summary cards.
+**Overview** shows world health, recommended actions and findings. Click a scene name to open its inspector and press `Esc` to close it. In narrow windows the cards stack and the tabs scroll horizontally.
 
-| View | Summary on Hub & Details View |
+- With focus on a tab, use the arrow keys to switch sections. `Home` and `End` jump to the first and last tabs.
+- Press `/` to focus the current section’s search box. **Reset filters** clears both the query and category in Scenes, @UUID and Storage.
+- Filtering keeps selected rows. Check the selection count before batch operations to see how many selected rows the filters hide.
+- Tables load when you first open a section. Switching tabs preserves scroll positions, chosen replacements and unsaved threshold values until the workspace refreshes.
+
+| View | Overview and details |
 | --- | --- |
-| **1 · Integrity Score & Trend** | `270°` health gauge, score deduction bar, scan sparkline, and JSON comparison. Opens full trend charts, penalty breakdown, severity matrix, and `Min / Avg / Median / P95 / Max` scene distributions. |
-| **2 · Auto-Fix & Maintenance** | Top three prioritized fixes and maintenance alerts. Opens the dry-run fix queue with checkboxes, default JSON backup option, chat pruning, stale combat removal, 404 media scan, unused `waifu-optimized` files, and ignore rules. |
-| **3 · Scenes & Media** | Healthy vs heavy scene counts, WebP/PNG ratio bar, and top two heaviest scenes. Clicking a card opens the slide-over Scene Drawer; the full view adds resolution charts, filters, `Shift+Click` multi-select for batch actions (WebP conversion, walls, tokens, lights, ignore), sortable `Scene.levels` and `Tile` tables, and canvas ping. |
-| **4 · `@UUID` Integrity** | Link validity bar and top offending documents. Full view charts link health across `JournalEntry`, Loreframe blocks, `Actor`, `Item`, `RollTable`, `Macro`, and `Scene`, checks `#anchor` targets, and supports filtering, fuzzy suggestions, manual catalog picking, optional `{label}` sync, and single-click or batch replace, unlink, and ignore. |
-| **5 · Database Storage & Flags** | Reclaimable DB footprint and top offending namespaces. Full view breaks down storage by module, lets you inspect raw JSON payloads, multi-select (`Shift+Click`) to delete or ignore without re-scanning, download backups, or restore from JSON. |
-| **6 · Report Studio & Thresholds** | Active threshold tiles and `.html` / `.md` / `.json` / `Journal` export buttons. Full view pairs deferred, revision-cached Visual, Markdown, and Journal previews beside inline editors for all 15 thresholds. |
-| **7 · Actors & Items JSON Audit** | Inline view plus standalone pop-out window (`WAIFU.openEntityAudit()`), empty by default. Drop an `Actor`, `Item`, `Folder` (recursive subfolders), or `Actor`/`Item` `Compendium` to inspect and clean leftover flags, `prototypeToken` flags, `ActiveEffect.changes`, `@UUID` links, and `modules/<id>/` strings from deleted or disabled modules without running a world audit. |
+| **Integrity Score & Trend** | `270°` health gauge, score deduction bar, scan sparkline, and JSON comparison. Opens full trend charts, penalty breakdown, severity matrix, and `Min / Avg / Median / P95 / Max` scene distributions. |
+| **Auto-Fix & Maintenance** | Top three prioritized fixes and maintenance alerts. Opens the dry-run fix queue with checkboxes, default JSON backup option, chat pruning, stale combat removal, 404 media scan, unused `waifu-optimized` files, and ignore rules. |
+| **Scenes & Media** | Healthy vs heavy scene counts, WebP/PNG ratio bar, and top two heaviest scenes. Clicking a scene name opens its inspector, and the full view adds resolution charts, filters, `Shift+Click` multi-select for batch actions (WebP conversion, walls, tokens, lights, ignore), sortable `Scene.levels` and `Tile` tables, and canvas ping. |
+| **`@UUID` Integrity** | Link validity bar and top offending documents. Full view charts link health across `JournalEntry`, Loreframe blocks, `Actor`, `Item`, `RollTable`, `Macro`, and `Scene`, checks `#anchor` targets, and supports filtering, fuzzy suggestions, manual catalog picking, optional `{label}` sync, and single-click or batch replace, unlink, and ignore. |
+| **Database Storage & Flags** | Reclaimable DB footprint and top offending namespaces. Full view breaks down storage by module, lets you inspect raw JSON payloads, multi-select (`Shift+Click`) to delete or ignore without re-scanning, download backups, or restore from JSON. |
+| **Report Studio & Thresholds** | `.html` / `.md` / `.json` / `Journal` export buttons. Full view pairs deferred, revision-cached Visual, Markdown, and Journal previews beside inline editors for all 15 thresholds. |
+| **Actors & Items JSON Audit** | Inline view plus standalone pop-out window (`WAIFU.openEntityAudit()`), empty by default. Drop an `Actor`, `Item`, `Folder` (recursive subfolders), or `Actor`/`Item` `Compendium` to inspect and clean leftover flags, `prototypeToken` flags, `ActiveEffect.changes`, `@UUID` links, and `modules/<id>/` strings from deleted or disabled modules without running a world audit. |
 
 ### Persistence and Progress Overlay
 
@@ -79,7 +84,7 @@ The UI uses a hub-and-drilldown layout: a compact header, a bento hub grid, and 
 
 ### Themes and Typography
 
-Switch between Night (dark slate) and Parchment (warm light) themes and six accents (`Brass`, `Embers`, `Arcane`, `Forest`, `Frost`, `Rose`) from the palette menu in the header. Labels and tabular numbers use the bundled Onest Variable font (`OFL-1.1`) for offline Cyrillic and Latin rendering.
+Switch between Night (dark slate) and Parchment (warm light) themes and six accents (`Brass`, `Embers`, `Arcane`, `Forest`, `Frost`, `Rose`) from the palette menu in the header. The module bundles Unbounded for headings, Onest for body text and JetBrains Mono for numbers and paths.
 
 ---
 
@@ -133,13 +138,15 @@ Every scan exports in four formats:
 <details>
 <summary><strong>World Health Score formula (0–100%)</strong></summary>
 
-Starts at `100` and subtracts capped penalties across five categories:
+The score starts at `100` and subtracts penalties across seven categories, with a minimum score of zero.
 
 - **Scenes:** `criticalScenes * 14 + warningScenes * 5`
 - **PNG Media:** `min(25, pngAssets * 3)`
 - **Broken `@UUID`:** `min(35, brokenUuids * 3)`
 - **World Settings:** `min(18, bloatedSettings * 4 + orphanedSettings * 2)`
 - **Document Flags:** `min(20, orphanedNamespaces * 4 + bloatedFlagEntries * 3)`
+- Missing media outside scenes deducts `min(12, brokenMediaCount * 2)`.
+- Exceeding the chat limit deducts 3 points, or 6 points above three times the limit.
 
 States: Healthy (`85–100%`), Attention / Warning (`60–84%`), Critical (`< 60%`).
 
@@ -226,4 +233,4 @@ All bundled files follow Foundry VTT's [AI Content Policy](https://foundryvtt.co
 Pull Requests are closed on this repository. Send bug reports and feature requests through [GitHub Issues](https://github.com/TacticalOtaku/WAIFU/issues) (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
 Created by [TacticalOtaku](https://github.com/TacticalOtaku) · Licensed under the MIT License ([LICENSE](LICENSE)).  
-Bundled UI typeface (`SIL Open Font License 1.1`): [Onest Variable](assets/fonts/OFL-onest.txt).
+[Onest](assets/fonts/OFL-onest.txt), [Unbounded](assets/fonts/OFL-unbounded.txt) and [JetBrains Mono](assets/fonts/OFL-jetbrains-mono.txt) are bundled under the SIL Open Font License 1.1.

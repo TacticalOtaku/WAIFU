@@ -75,8 +75,14 @@ export function computeScoreBreakdown(report) {
       (Number(flags.bloatedEntriesCount) || 0) * 3
   );
 
-  const rawPenalty =
-    scenesPenalty + mediaPenalty + uuidsPenalty + settingsPenalty + flagsPenalty;
+  const penalties = {
+    scenes: scenesPenalty, media: mediaPenalty, uuids: uuidsPenalty,
+    settings: settingsPenalty, flags: flagsPenalty
+  };
+  const extras = report?.extras;
+  if (extras?.brokenMediaCount > 0) penalties.brokenMedia = Math.min(12, extras.brokenMediaCount * 2);
+  if (extras?.chatBloated) penalties.chat = extras.chatSeverity === "critical" ? 6 : 3;
+  const rawPenalty = Object.values(penalties).reduce((sum, penalty) => sum + penalty, 0);
   const healthScore =
     Number.isFinite(summary.healthScore)
       ? summary.healthScore
@@ -87,13 +93,9 @@ export function computeScoreBreakdown(report) {
     totalDeduction: Math.max(0, 100 - healthScore),
     rawPenalty,
     capped: rawPenalty > 100,
-    categories: [
-      { id: "scenes", penalty: scenesPenalty, sharePercent: pct(scenesPenalty, rawPenalty) },
-      { id: "media", penalty: mediaPenalty, sharePercent: pct(mediaPenalty, rawPenalty) },
-      { id: "uuids", penalty: uuidsPenalty, sharePercent: pct(uuidsPenalty, rawPenalty) },
-      { id: "settings", penalty: settingsPenalty, sharePercent: pct(settingsPenalty, rawPenalty) },
-      { id: "flags", penalty: flagsPenalty, sharePercent: pct(flagsPenalty, rawPenalty) }
-    ]
+    categories: Object.entries(penalties).map(([id, penalty]) => ({
+      id, penalty, sharePercent: pct(penalty, rawPenalty)
+    }))
   };
 }
 

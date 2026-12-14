@@ -370,3 +370,38 @@ test("Foundry v14 runner + auto-fixer integration handles audit, wall/token/ligh
     globalThis.Setting = prevGlobals.Setting;
   }
 });
+
+test("batch edits keep repeated links and array positions independent, skipping stale writes", async (t) => {
+  const previous = { fromUuid: globalThis.fromUuid, foundry: globalThis.foundry };
+  t.after(() => Object.assign(globalThis, previous));
+  const token = "@UUID[Actor.old]{A}";
+  let writes = 0;
+  const doc = {
+    text: { content: [token, token, token].join(" ") },
+    flags: { test: { links: ["Actor.old", "Actor.old", "Actor.keep"] } },
+    update(patch) {
+      writes++;
+      if (patch["text.content"]) this.text.content = patch["text.content"];
+      if (patch["flags.==test"]) this.flags.test = patch["flags.==test"];
+    }
+  };
+  globalThis.fromUuid = async () => doc;
+  globalThis.foundry = { utils: { deepClone: structuredClone } };
+  const ops = [0, 1, 2].map((n) => ({
+    occurrence: {
+      syntax: "enricher", rawUuid: "Actor.old", rawMatch: token, index: n * (token.length + 1),
+      pathSegments: ["text", "content"]
+    },
+    action: { mode: "replace", newUuid: "Actor." + n }
+  }));
+  assert.equal(await batchPatchUuidOccurrences(ops), 3);
+  assert.equal(doc.text.content, "@UUID[Actor.0]{A} @UUID[Actor.1]{A} @UUID[Actor.2]{A}");
+  const removals = [0, 1].map((n) => ({
+    occurrence: { syntax: "bare-uuid", rawUuid: "Actor.old", pathSegments: ["flags", "test", "links", n] },
+    action: { mode: "unlink" }
+  }));
+  assert.equal(await batchPatchUuidOccurrences(removals), 2);
+  assert.deepEqual(doc.flags.test.links, ["Actor.keep"]);
+  assert.equal(await batchPatchUuidOccurrences(removals), 0);
+  assert.equal(writes, 5);
+});

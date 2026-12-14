@@ -500,6 +500,7 @@ export class EntityAuditController {
     tagButtons.forEach((btn) => {
       const active = (btn.dataset.entityTag || "all") === this._filters.tag;
       btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-pressed", String(active));
     });
 
     const filteredIds = new Set(this._getFilteredFindings().map((f) => f.id));
@@ -553,7 +554,7 @@ export class EntityAuditController {
       bar.hidden = count === 0;
       const countEl = bar.querySelector("[data-entity-selection-count]");
       if (countEl) {
-        countEl.textContent = this._t("WAIFU.Selection.Count", { count });
+        countEl.textContent = this.app._selectionLabel(count, visibleChecked);
       }
     }
   }
@@ -787,6 +788,9 @@ export class EntityAuditController {
       });
     });
 
+    for (const chip of container.querySelectorAll("[data-entity-tag]")) {
+      chip.setAttribute("aria-pressed", String(chip.dataset.entityTag === this._filters.tag));
+    }
     const searchInput = container.querySelector("[data-entity-search]");
     if (searchInput && searchInput.dataset.waifuBound !== "1") {
       searchInput.dataset.waifuBound = "1";
