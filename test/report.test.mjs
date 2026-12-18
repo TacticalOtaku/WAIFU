@@ -122,7 +122,7 @@ test("createAuditReport builds health summary, statistics, and exports MD, HTML,
 
   const parsedJson = JSON.parse(formatReportJson(report));
   assert.equal(parsedJson.meta.worldId, "barovia");
-  assert.equal(parsedJson.schemaVersion, 2);
+  assert.equal(parsedJson.schemaVersion, 3);
 
   const html = formatReportJournalHtml(report, "en");
   assert.match(html, /Curse &lt;of&gt; Strahd/);

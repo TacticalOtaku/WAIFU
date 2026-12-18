@@ -326,3 +326,45 @@ test("SVG chart helpers handle zero-data and XSS-escaped labels cleanly", () => 
   );
   assert.match(healthyCharts.uuidTopDocsSvg, /No broken @UUID references found/);
 });
+
+test("domainMatrix counts oversized JPG once, deduplicates knownImageBytes, and reads settings.stateSummary without allItems", () => {
+  const stats = buildReportStatistics({
+    scenes: {
+      totalScenes: 1,
+      items: [
+        {
+          id: "s1",
+          name: "Hall",
+          severity: "warning",
+          assets: [
+            { src: "maps/huge.jpg", isUnoptimizedRaster: true, isOversized: true, byteSize: 5_000_000 },
+            { src: "maps/huge.jpg", isUnoptimizedRaster: true, isOversized: true, byteSize: 5_000_000 },
+            { src: "maps/ok.webp", isWebp: true, byteSize: 1_000_000 }
+          ]
+        }
+      ]
+    },
+    uuids: { totalScanned: 0, brokenCount: 0, items: [] },
+    settings: {
+      totalSettingsCount: 3,
+      totalBytes: 30_000,
+      items: [],
+      stateSummary: {
+        core: { count: 1, bytes: 10_000 },
+        active: { count: 1, bytes: 15_000 },
+        inactive: { count: 0, bytes: 0 },
+        orphaned: { count: 1, bytes: 5_000 }
+      }
+    },
+    flags: { groups: [] }
+  });
+
+  const assetsRow = stats.domainMatrix.find((r) => r.id === "assets");
+  assert.equal(assetsRow.warning, 2);
+  assert.equal(assetsRow.ok, 1);
+  assert.equal(assetsRow.critical + assetsRow.warning + assetsRow.info + assetsRow.ok, assetsRow.total);
+  assert.equal(stats.sceneStats.assetFormats.knownImageBytes, 6_000_000);
+  assert.equal(stats.sceneStats.assetFormats.unoptimizedKnownBytes, 5_000_000);
+  assert.equal(stats.storageStats.settingsByState.find((r) => r.state === "active").bytes, 15_000);
+  assert.equal(stats.storageStats.settingsByState.find((r) => r.state === "orphaned").bytes, 5_000);
+});

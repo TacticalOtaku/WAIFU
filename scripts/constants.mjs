@@ -3,7 +3,6 @@
  */
 
 export const MODULE_ID = "waifu";
-export const MODULE_TITLE = "WAIFU: World Audit & Integrity";
 
 export const IGNORE_RULES_SETTING = "ignoreRules";
 export const AUDIT_HISTORY_SETTING = "auditHistory";

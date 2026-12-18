@@ -10,7 +10,6 @@ test("analyzeScene inspects v14 levels, tiles, walls, lights, and animations acc
     active: true,
     width: 4096,
     height: 4096,
-    backgroundSrc: "worlds/demo/maps/keep-f1.png",
     weather: "rain",
     levels: [
       {
@@ -60,7 +59,7 @@ test("analyzeScene inspects v14 levels, tiles, walls, lights, and animations acc
 
   const result = analyzeScene(scene, meta);
 
-  // Top-level background matching lvl-1 backgroundSrc must not be double-counted
+  // v14 scene assets come strictly from levels and tiles
   assert.equal(result.assets.length, 5);
   assert.equal(result.pngCount, 2);
   assert.equal(result.unoptimizedCount, 3); // 2 png + 1 jpg
@@ -193,4 +192,39 @@ test("analyzeScene detects 404 missing media, heavy asset bytes, orphaned tokens
   assert.equal(audited.totalScenes, 0);
   assert.equal(audited.ignoredCount, 1);
   assert.equal(audited.ignoredItems[0].isIgnored, true);
+});
+
+test("findRedundantWalls flips one-way dir and distinguishes door state, sound, and threshold", () => {
+  const walls = [
+    { id: "d1", c: [0, 0, 100, 0], move: 20, sight: 20, dir: 1, door: 1, ds: 0, doorSound: "wood", threshold: { light: 10, sight: 10, sound: null, attenuation: false }, levels: ["l1"] },
+    { id: "d2", c: [100, 0, 0, 0], move: 20, sight: 20, dir: 2, door: 1, ds: 0, doorSound: "wood", threshold: { light: 10, sight: 10, sound: null, attenuation: false }, levels: ["l1"] },
+    { id: "d3", c: [100, 0, 0, 0], move: 20, sight: 20, dir: 1, door: 1, ds: 0, doorSound: "wood", threshold: { light: 10, sight: 10, sound: null, attenuation: false }, levels: ["l1"] },
+    { id: "d4", c: [0, 0, 100, 0], move: 20, sight: 20, dir: 1, door: 1, ds: 1, doorSound: "wood", threshold: { light: 10, sight: 10, sound: null, attenuation: false }, levels: ["l1"] },
+    { id: "d5", c: [0, 0, 100, 0], move: 20, sight: 20, dir: 1, door: 1, ds: 0, doorSound: "stone", threshold: { light: 10, sight: 10, sound: null, attenuation: false }, levels: ["l1"] },
+    { id: "d6", c: [0, 0, 100, 0], move: 20, sight: 20, dir: 1, door: 1, ds: 0, doorSound: "wood", threshold: { light: 20, sight: 10, sound: null, attenuation: false }, levels: ["l1"] }
+  ];
+  const { duplicateIds } = findRedundantWalls(walls);
+  assert.deepEqual(duplicateIds, ["d2"]);
+});
+
+test("analyzeScene tracks level fogSrc as non-convertible and selects maxResolution transitively", () => {
+  const levelsA = [
+    { id: "l1", name: "Strip", backgroundSrc: "worlds/demo/strip.png", fogSrc: "worlds/demo/fog.png", width: 6000, height: 500 },
+    { id: "l2", name: "Square", backgroundSrc: "worlds/demo/square.webp", width: 2500, height: 2500 }
+  ];
+  const meta = new Map([
+    ["worlds/demo/strip.png", { width: 6000, height: 500, byteSize: 500_000 }],
+    ["worlds/demo/square.webp", { width: 2500, height: 2500, byteSize: 500_000 }],
+    ["worlds/demo/fog.png", { width: 1024, height: 1024, byteSize: 400_000 }]
+  ]);
+  const resA = analyzeScene({ id: "s1", name: "Order A", levels: levelsA, tiles: [], walls: [], lights: [], tokens: [], drawings: [] }, meta);
+  const resB = analyzeScene({ id: "s2", name: "Order B", levels: [...levelsA].reverse(), tiles: [], walls: [], lights: [], tokens: [], drawings: [] }, meta);
+
+  const fogAsset = resA.assets.find((a) => a.slotType === "level-fog");
+  assert.ok(fogAsset);
+  assert.equal(fogAsset.canAutoConvert, false);
+  assert.equal(resA.maxResolution.width, 2500);
+  assert.equal(resA.maxResolution.height, 2500);
+  assert.equal(resB.maxResolution.width, 2500);
+  assert.equal(resB.maxResolution.height, 2500);
 });

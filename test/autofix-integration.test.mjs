@@ -116,10 +116,32 @@ function setupMockFoundry() {
     }
   };
 
+  class MockForcedDeletion {}
+  class MockForcedReplacement {
+    constructor(value) { this.value = value; }
+    static create(value) { return new MockForcedReplacement(value); }
+  }
+  const seenOperatorUpdates = [];
+  const applyFlags = (doc, patch) => {
+    for (const [k, v] of Object.entries(patch)) {
+      if (k === "text.content") doc.text.content = v;
+      if (k.startsWith("flags.")) {
+        seenOperatorUpdates.push({ key: k, kind: v?.constructor?.name });
+        const ns = k.slice(6);
+        if (v instanceof MockForcedDeletion) delete doc.flags[ns];
+        else if (v instanceof MockForcedReplacement) doc.flags[ns] = v.value;
+        else doc.flags[ns] = v;
+      } else if (k === "flags" && v instanceof MockForcedReplacement) {
+        doc.flags = v.value;
+      }
+    }
+  };
+
   const pageObj = {
     id: "p1",
     uuid: "JournalEntry.j1.JournalEntryPage.p1",
     name: "Page One",
+    type: "text",
     text: {
       content: "<p>See @UUID[Actor.missing999]{Hero} and @UUID[Actor.oldHero]{Knight}</p>",
       markdown: ""
@@ -127,10 +149,7 @@ function setupMockFoundry() {
     system: {},
     flags: { "deleted-mod": { cached: "data".repeat(1000) } },
     async update(patch) {
-      for (const [k, v] of Object.entries(patch)) {
-        if (k === "text.content") this.text.content = v;
-        if (k.startsWith("flags.-=")) delete this.flags[k.slice(8)];
-      }
+      applyFlags(this, patch);
     }
   };
 
@@ -153,11 +172,7 @@ function setupMockFoundry() {
     items: [],
     effects: [],
     async update(patch) {
-      for (const [k, v] of Object.entries(patch)) {
-        if (k.startsWith("flags.-=")) delete this.flags[k.slice(8)];
-        else if (k.startsWith("flags.==")) this.flags[k.slice(8)] = v;
-        else if (k.startsWith("flags.")) this.flags[k.slice(6)] = v;
-      }
+      applyFlags(this, patch);
     }
   };
 
@@ -178,6 +193,15 @@ function setupMockFoundry() {
   ]);
 
   globalThis.foundry = {
+    applications: {
+      apps: { FilePicker: { implementation: { browse: async () => ({ files: [] }) } } }
+    },
+    data: {
+      operators: {
+        ForcedDeletion: MockForcedDeletion,
+        ForcedReplacement: MockForcedReplacement
+      }
+    },
     utils: {
       deepClone: (v) => structuredClone(v),
       saveDataToFile: () => {}
@@ -222,9 +246,9 @@ function setupMockFoundry() {
   };
 
   globalThis.game = {
-    version: "14.367",
+    version: "14.371",
     world: { id: "mock-world", title: "Mock World" },
-    system: { id: "dnd5e", version: "5.3.3" },
+    system: { id: "dnd5e", version: "6.1.2" },
     modules: asFoundryCollection([["waifu", { id: "waifu", active: true }]]),
     packs: [],
     scenes: createCollection([sceneObj]),
@@ -267,7 +291,7 @@ function setupMockFoundry() {
     };
   }
 
-  return { sceneObj, pageObj, actorObj, wallsMap, lightsMap, tokensMap, worldStorageDocs, chatCollection, combatCollection };
+  return { sceneObj, pageObj, actorObj, wallsMap, lightsMap, tokensMap, worldStorageDocs, chatCollection, combatCollection, seenOperatorUpdates, MockForcedDeletion, MockForcedReplacement };
 }
 
 test("Foundry v14 runner + auto-fixer integration handles audit, wall/token/light cleanup, @UUID repair, ignore rules, and backup/restore", async () => {
@@ -339,8 +363,30 @@ test("Foundry v14 runner + auto-fixer integration handles audit, wall/token/ligh
 
     // 5. Ignore toggle + batch ignore + persisted last report round-trip
     assert.equal(readLastAuditReport()?.generatedAt, report.generatedAt);
-    await saveLastAuditReport({ ...report, marker: "persisted" });
-    assert.equal(readLastAuditReport()?.marker, "persisted");
+    assert.equal(readLastAuditReport()?.schemaVersion, 3);
+    assert.equal("allItems" in (readLastAuditReport()?.scenes ?? {}), false);
+    assert.equal("allItems" in (readLastAuditReport()?.settings ?? {}), false);
+    assert.equal("items" in (readLastAuditReport()?.flags ?? {}), false);
+    assert.ok(readLastAuditReport()?.settings?.stateSummary);
+    await saveLastAuditReport({ ...report, schemaVersion: 2, scenes: { ...report.scenes, allItems: report.scenes.items }, marker: "persisted" });
+    const migrated = readLastAuditReport();
+    assert.equal(migrated?.marker, "persisted");
+    assert.equal(migrated?.schemaVersion, 3);
+    assert.equal("allItems" in migrated.scenes, false);
+
+    assert.ok(mocks.seenOperatorUpdates.every((u) => !u.key.includes("-=") && !u.key.includes("==")));
+    assert.ok(mocks.seenOperatorUpdates.some((u) => u.kind === "MockForcedDeletion"));
+
+    // keepLast: 0 deletes all remaining chat messages instead of falling back to 100
+    const clearedAll = await archiveAndPruneChatMessages({ keepLast: 0, exportFirst: false });
+    assert.equal(clearedAll.deletedCount, 1);
+    assert.equal(mocks.chatCollection.length, 0);
+
+    // persistReport: true with recordHistory: false still saves report
+    const historyLen = report.history?.length ?? 0;
+    const noHist = await runWorldAudit({}, { recordHistory: false, persistReport: true });
+    assert.equal(noHist.history?.length ?? 0, historyLen);
+    assert.equal(readLastAuditReport()?.generatedAt, noHist.generatedAt);
 
     assert.equal(await toggleIgnoreRule("scenes", "sc1"), true);
     assert.equal(await toggleIgnoreRule("scenes", "sc1"), false);
@@ -374,6 +420,10 @@ test("Foundry v14 runner + auto-fixer integration handles audit, wall/token/ligh
 test("batch edits keep repeated links and array positions independent, skipping stale writes", async (t) => {
   const previous = { fromUuid: globalThis.fromUuid, foundry: globalThis.foundry };
   t.after(() => Object.assign(globalThis, previous));
+  class MockForcedReplacement {
+    constructor(value) { this.value = value; }
+    static create(value) { return new MockForcedReplacement(value); }
+  }
   const token = "@UUID[Actor.old]{A}";
   let writes = 0;
   const doc = {
@@ -382,11 +432,16 @@ test("batch edits keep repeated links and array positions independent, skipping 
     update(patch) {
       writes++;
       if (patch["text.content"]) this.text.content = patch["text.content"];
-      if (patch["flags.==test"]) this.flags.test = patch["flags.==test"];
+      if (patch["flags.test"] instanceof MockForcedReplacement) {
+        this.flags.test = patch["flags.test"].value;
+      }
     }
   };
   globalThis.fromUuid = async () => doc;
-  globalThis.foundry = { utils: { deepClone: structuredClone } };
+  globalThis.foundry = {
+    data: { operators: { ForcedReplacement: MockForcedReplacement } },
+    utils: { deepClone: structuredClone }
+  };
   const ops = [0, 1, 2].map((n) => ({
     occurrence: {
       syntax: "enricher", rawUuid: "Actor.old", rawMatch: token, index: n * (token.length + 1),
@@ -404,4 +459,95 @@ test("batch edits keep repeated links and array positions independent, skipping 
   assert.deepEqual(doc.flags.test.links, ["Actor.keep"]);
   assert.equal(await batchPatchUuidOccurrences(removals), 0);
   assert.equal(writes, 5);
+});
+
+test("runner tracks Scene.thumb, JournalEntryPage media, Loreframe bookmarks, nested flags, and ForcedReplacement", async (t) => {
+  const prev = {
+    game: globalThis.game,
+    foundry: globalThis.foundry,
+    fromUuid: globalThis.fromUuid,
+    fromUuidSync: globalThis.fromUuidSync,
+    fetch: globalThis.fetch,
+    Image: globalThis.Image,
+    document: globalThis.document
+  };
+  t.after(() => Object.assign(globalThis, prev));
+
+  const mocks = setupMockFoundry();
+  globalThis.fetch = async (url, init) => {
+    if (init?.method === "HEAD") return { ok: false, status: 404, headers: { get: () => null } };
+    return { ok: true, status: 200, headers: { get: () => null } };
+  };
+  globalThis.Image = class MockImage {
+    set src(_v) { queueMicrotask(() => this.onerror?.()); }
+  };
+  globalThis.document = {
+    createElement: () => ({
+      set src(_v) { queueMicrotask(() => this.onerror?.()); },
+      removeAttribute() {},
+      load() {}
+    })
+  };
+
+  const scene = game.scenes[0];
+  scene.thumb = "worlds/mock-world/thumbs/sc1.webp";
+  scene.regions = [
+    {
+      id: "rg1", uuid: "Scene.sc1.Region.rg1", name: "Zone", flags: {},
+      behaviors: [{ id: "bh1", uuid: "Scene.sc1.Region.rg1.RegionBehavior.bh1", name: "Trap", flags: { "gone-beh": { armed: true } } }]
+    }
+  ];
+  scene.tokens.get("tkValid").delta = {
+    id: "dl1", uuid: "Scene.sc1.Token.tkValid.ActorDelta.dl1", name: "Delta", flags: { "gone-delta": { hp: 5 } }
+  };
+  game.actors[0].items = [
+    {
+      id: "it1", uuid: "Actor.actor1.Item.it1", name: "Staff", system: {}, flags: {},
+      effects: [{ id: "ef1", uuid: "Actor.actor1.Item.it1.ActiveEffect.ef1", name: "Glow", system: {}, flags: { "gone-eff": { glow: 1 } } }]
+    }
+  ];
+  game.journal[0].pages.push(
+    { id: "pImg", uuid: "JournalEntry.j1.JournalEntryPage.pImg", name: "Map", type: "image", src: "worlds/mock-world/missing.png", text: {}, system: {}, flags: {} },
+    { id: "pPdf", uuid: "JournalEntry.j1.JournalEntryPage.pPdf", name: "Handout", type: "pdf", src: "worlds/mock-world/missing.pdf", text: {}, system: {}, flags: {} },
+    { id: "pVid", uuid: "JournalEntry.j1.JournalEntryPage.pVid", name: "Clip", type: "video", src: "worlds/mock-world/missing.webm", text: {}, system: {}, flags: {} }
+  );
+
+  // Enable Loreframe 0.4.x bookmarks setting
+  game.modules.set("loreframe", { id: "loreframe", active: true });
+  game.modules.contents = [...game.modules.values()];
+  await game.settings.set("loreframe", "bookmarks", {
+    entries: [
+      { kind: "item", uuid: "Actor.bmGone", docType: "Actor", label: "Ghost" },
+      { kind: "folder", uuid: "Folder.fGone", name: "Lost", collapsedFolders: ["Folder.cfGone"] },
+      { kind: "stack", items: [{ uuid: "Item.stackGone", docType: "Item", label: "Stacked" }] }
+    ]
+  });
+
+  const report = await runWorldAudit({}, { recordHistory: false, persistReport: false });
+  const extraPaths = (report.extras?.brokenMedia ?? []).map((m) => m.src);
+  assert.ok(extraPaths.includes("worlds/mock-world/thumbs/sc1.webp"));
+  assert.ok(extraPaths.includes("worlds/mock-world/missing.png"));
+  assert.ok(extraPaths.includes("worlds/mock-world/missing.pdf"));
+  assert.ok(extraPaths.includes("worlds/mock-world/missing.webm"));
+
+  const bmUuids = report.uuids.items.filter((u) => u.syntax === "loreframe-bookmark").map((u) => u.rawUuid);
+  assert.deepEqual(bmUuids.sort(), ["Actor.bmGone", "Folder.cfGone", "Folder.fGone", "Item.stackGone"]);
+
+  const flagNamespaces = report.flags.groups.map((g) => g.namespace);
+  assert.ok(flagNamespaces.includes("gone-beh"));
+  assert.ok(flagNamespaces.includes("gone-delta"));
+  assert.ok(flagNamespaces.includes("gone-eff"));
+
+  // Flag UUID replacement uses ForcedReplacement rather than raw mutation or == key
+  mocks.pageObj.flags["other-lf"] = { ref: "Actor.oldHero" };
+  mocks.seenOperatorUpdates.length = 0;
+  const flagOcc = {
+    rootUuid: mocks.pageObj.uuid,
+    targetUuid: mocks.pageObj.uuid,
+    pathSegments: ["flags", "other-lf", "ref"],
+    syntax: "bare-uuid",
+    rawUuid: "Actor.oldHero"
+  };
+  assert.equal(await patchDocumentUuidOccurrence(flagOcc, { mode: "replace", newUuid: "Actor.actor1" }), true);
+  assert.ok(mocks.seenOperatorUpdates.some((u) => u.key === "flags.other-lf" && u.kind === "MockForcedReplacement"));
 });

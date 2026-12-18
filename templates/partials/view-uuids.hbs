@@ -172,34 +172,40 @@
               <span class="waifu-badge is-{{this.severity}}">{{this.reasonLabel}}</span>
             </td>
             <td>
-              {{#if this.candidates.length}}
-                <select class="waifu-select" data-uuid-select="{{this.id}}" aria-label="{{localize 'WAIFU.Uuids.ColCandidate'}}">
-                  {{#each this.candidates}}
-                    <option value="{{this.uuid}}">{{this.name}} ({{this.sourceLabel}}, {{this.percent}}%)</option>
-                  {{/each}}
-                </select>
+              {{#if this.canReplace}}
+                {{#if this.candidates.length}}
+                  <select class="waifu-select" data-uuid-select="{{this.id}}" aria-label="{{localize 'WAIFU.Uuids.ColCandidate'}}">
+                    {{#each this.candidates}}
+                      <option value="{{this.uuid}}">{{this.name}} ({{this.sourceLabel}}, {{this.percent}}%)</option>
+                    {{/each}}
+                  </select>
+                {{else}}
+                  <span class="waifu-mono">{{localize "WAIFU.Uuids.NoCandidate"}}</span>
+                {{/if}}
               {{else}}
-                <span class="waifu-mono">{{localize "WAIFU.Uuids.NoCandidate"}}</span>
+                <span class="waifu-mono">{{#if this.bestCandidate}}{{this.bestCandidate.name}}{{else}}{{localize "WAIFU.Uuids.NoCandidate"}}{{/if}}</span>
               {{/if}}
             </td>
             <td>
               <div class="waifu-row-actions">
-                {{#if this.candidates.length}}
+                {{#if this.canReplace}}
+                  {{#if this.candidates.length}}
+                    <button
+                      type="button"
+                      class="waifu-btn is-sm is-primary"
+                      data-action="applySingleUuid"
+                      data-occ-id="{{this.id}}"
+                      {{#if @root.busy}}disabled{{/if}}
+                    >{{localize "WAIFU.Uuids.BtnApply"}}</button>
+                  {{/if}}
                   <button
                     type="button"
-                    class="waifu-btn is-sm is-primary"
-                    data-action="applySingleUuid"
+                    class="waifu-btn is-sm"
+                    data-action="pickUuidManual"
                     data-occ-id="{{this.id}}"
                     {{#if @root.busy}}disabled{{/if}}
-                  >{{localize "WAIFU.Uuids.BtnApply"}}</button>
+                  >{{localize "WAIFU.Uuids.BtnPickManual"}}</button>
                 {{/if}}
-                <button
-                  type="button"
-                  class="waifu-btn is-sm"
-                  data-action="pickUuidManual"
-                  data-occ-id="{{this.id}}"
-                  {{#if @root.busy}}disabled{{/if}}
-                >{{localize "WAIFU.Uuids.BtnPickManual"}}</button>
                 {{#if this.canUnlink}}
                   <button
                     type="button"
@@ -209,12 +215,14 @@
                     {{#if @root.busy}}disabled{{/if}}
                   >{{localize "WAIFU.Uuids.BtnUnlink"}}</button>
                 {{/if}}
-                <button
-                  type="button"
-                  class="waifu-btn is-sm"
-                  data-action="openDocumentSheet"
-                  data-uuid="{{this.rootUuid}}"
-                >{{localize "WAIFU.Uuids.BtnOpen"}}</button>
+                {{#unless this.readOnly}}
+                  <button
+                    type="button"
+                    class="waifu-btn is-sm"
+                    data-action="openDocumentSheet"
+                    data-uuid="{{this.rootUuid}}"
+                  >{{localize "WAIFU.Uuids.BtnOpen"}}</button>
+                {{/unless}}
                 <button
                   type="button"
                   class="waifu-btn is-sm"

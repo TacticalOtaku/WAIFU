@@ -60,11 +60,13 @@ test("auditEntityBatch detects root, prototypeToken, embedded item, and ActiveEf
             uuid: "Actor.a1.Item.i1.ActiveEffect.e1",
             name: "Hex Aura",
             flags: { "disabled-mod": { stackCount: 2 } },
-            changes: [
-              { key: "flags.gone-mod.hexBonus", mode: 2, value: "3" },
-              { key: "system.bonuses.mwak.attack", mode: 2, value: "1" },
-              { key: "flags.gone-mod.hexSave", mode: 2, value: "2" }
-            ]
+            system: {
+              changes: [
+                { _id: "c1", key: "flags.gone-mod.hexBonus", type: "add", value: "3" },
+                { _id: "c2", key: "system.bonuses.mwak.attack", type: "add", value: "1" },
+                { _id: "c3", key: "flags.gone-mod.hexSave", type: "add", value: "2" }
+              ]
+            }
           }
         ]
       }
@@ -106,7 +108,39 @@ test("auditEntityBatch marks locked compendium findings read-only and cleanEntit
   const prevFoundry = globalThis.foundry;
 
   try {
+    class MockForcedDeletion {}
+    class MockForcedReplacement {
+      constructor(value) { this.value = value; }
+      static create(value) { return new MockForcedReplacement(value); }
+    }
+    const applyPatch = (obj, patch) => {
+      for (const [k, v] of Object.entries(patch)) {
+        if (k.startsWith("flags.")) {
+          const ns = k.slice(6);
+          if (v instanceof MockForcedDeletion) delete obj.flags[ns];
+          else if (v instanceof MockForcedReplacement) obj.flags[ns] = v.value;
+        } else if (k.startsWith("prototypeToken.flags.")) {
+          const ns = k.slice("prototypeToken.flags.".length);
+          if (v instanceof MockForcedDeletion) delete obj.prototypeToken.flags[ns];
+          else if (v instanceof MockForcedReplacement) obj.prototypeToken.flags[ns] = v.value;
+        } else if (k === "system.changes") {
+          obj.system.changes = v;
+        } else if (k.startsWith("system.")) {
+          obj.system[k.slice(7)] = v instanceof MockForcedReplacement ? v.value : v;
+        } else if (k === "system") {
+          obj.system = v instanceof MockForcedReplacement ? v.value : v;
+        } else {
+          obj[k] = v instanceof MockForcedReplacement ? v.value : v;
+        }
+      }
+    };
     globalThis.foundry = {
+      data: {
+        operators: {
+          ForcedDeletion: MockForcedDeletion,
+          ForcedReplacement: MockForcedReplacement
+        }
+      },
       utils: {
         deepClone: (value) => structuredClone(value)
       }
@@ -116,14 +150,15 @@ test("auditEntityBatch marks locked compendium findings read-only and cleanEntit
       uuid: "Actor.a1.ActiveEffect.e1",
       name: "Old Buff",
       flags: { "gone-mod": { origin: "x" } },
-      changes: [
-        { key: "flags.gone-mod.first", mode: 2, value: "1" },
-        { key: "system.abilities.str.value", mode: 2, value: "2" },
-        { key: "flags.gone-mod.second", mode: 2, value: "3" }
-      ],
+      system: {
+        changes: [
+          { _id: "ce1", key: "flags.gone-mod.first", type: "add", value: "1" },
+          { _id: "ce2", key: "system.abilities.str.value", type: "add", value: "2" },
+          { _id: "ce3", key: "flags.gone-mod.second", type: "add", value: "3" }
+        ]
+      },
       async update(patch) {
-        if ("flags.-=gone-mod" in patch) delete this.flags["gone-mod"];
-        if ("changes" in patch) this.changes = patch.changes;
+        applyPatch(this, patch);
       }
     };
 
@@ -136,10 +171,7 @@ test("auditEntityBatch marks locked compendium findings read-only and cleanEntit
         description: { value: "<p>@UUID[Compendium.gone-mod.lore.Page1]{Old Tale}</p>" }
       },
       async update(patch) {
-        if ("flags.-=gone-mod" in patch) delete this.flags["gone-mod"];
-        if ("system.description.value" in patch) this.system.description.value = patch["system.description.value"];
-        if ("system.==description" in patch) this.system.description = patch["system.==description"];
-        if ("==system" in patch) this.system = patch["==system"];
+        applyPatch(this, patch);
       }
     };
 
@@ -153,9 +185,7 @@ test("auditEntityBatch marks locked compendium findings read-only and cleanEntit
       items: [itemObj],
       effects: [effectObj],
       async update(patch) {
-        if ("flags.-=gone-mod" in patch) delete this.flags["gone-mod"];
-        if ("prototypeToken.flags.-=gone-mod" in patch) delete this.prototypeToken.flags["gone-mod"];
-        if ("img" in patch) this.img = patch.img;
+        applyPatch(this, patch);
       }
     };
 
@@ -221,7 +251,7 @@ test("auditEntityBatch marks locked compendium findings read-only and cleanEntit
     assert.equal(itemObj.flags["gone-mod"], undefined);
     assert.equal(itemObj.system.description.value, "<p>Old Tale</p>");
     assert.equal(effectObj.flags["gone-mod"], undefined);
-    assert.deepEqual(effectObj.changes, [{ key: "system.abilities.str.value", mode: 2, value: "2" }]);
+    assert.deepEqual(effectObj.system.changes, [{ _id: "ce2", key: "system.abilities.str.value", type: "add", value: "2" }]);
 
     const updatedReport = reconcileCleanedEntityFindings(report, cleanedIds);
     assert.equal(updatedReport.findingsCount, 1);
@@ -246,4 +276,72 @@ test("collectFolderDocuments traverses nested subfolders recursively without inf
 
   const collected = collectFolderDocuments(rootFolder);
   assert.deepEqual(collected.map((d) => d.id), ["a1", "a2"]);
+});
+
+test("entity audit detects data-loreframe-pin-uuid, patches repeated uuid-string by index, and removes effect change by _id", async (t) => {
+  const previous = { fromUuid: globalThis.fromUuid, foundry: globalThis.foundry };
+  t.after(() => Object.assign(globalThis, previous));
+
+  class MockForcedDeletion {}
+  class MockForcedReplacement {
+    constructor(value) { this.value = value; }
+    static create(value) { return new MockForcedReplacement(value); }
+  }
+  globalThis.foundry = {
+    data: { operators: { ForcedDeletion: MockForcedDeletion, ForcedReplacement: MockForcedReplacement } },
+    utils: { deepClone: structuredClone }
+  };
+
+  const linkLong = "@UUID[Compendium.gone-mod.spells.Item.sp10]{Bolt X}";
+  const linkShort = "@UUID[Compendium.gone-mod.spells.Item.sp1]{Bolt}";
+  const html = `<div data-loreframe-pin-uuid="Actor.pin1"></div><p>${linkLong} and ${linkShort}</p>`;
+  const effectDoc = {
+    id: "eDup",
+    uuid: "Actor.aDup.ActiveEffect.eDup",
+    system: {
+      changes: [
+        { _id: "keepId", key: "flags.gone-mod.dup", type: "add", value: "1" },
+        { _id: "dropId", key: "flags.gone-mod.dup", type: "add", value: "2" }
+      ]
+    },
+    async update(patch) {
+      if ("system.changes" in patch) this.system.changes = patch["system.changes"];
+    }
+  };
+  const actorDoc = {
+    id: "aDup",
+    uuid: "Actor.aDup",
+    docType: "Actor",
+    name: "Caster",
+    isLocked: false,
+    isCompendium: false,
+    flags: {},
+    system: { details: { biography: { value: html } } },
+    items: [],
+    effects: [effectDoc],
+    async update(patch) {
+      for (const [k, v] of Object.entries(patch)) {
+        if (k === "system") this.system = v instanceof MockForcedReplacement ? v.value : v;
+        else if (k.startsWith("system.")) this.system[k.slice(7)] = v instanceof MockForcedReplacement ? v.value : v;
+      }
+    }
+  };
+  globalThis.fromUuid = async (uuid) => (uuid === actorDoc.uuid ? actorDoc : uuid === effectDoc.uuid ? effectDoc : null);
+
+  const report = auditEntityBatch([actorDoc], {
+    activeModuleIds: new Set(["waifu"]),
+    installedModuleIds: new Set(["waifu"])
+  });
+
+  assert.ok(report.findings.some((f) => f.kind === "module-string" && f.namespace === "loreframe"));
+  const uuidHits = report.findings.filter((f) => f.kind === "uuid-string");
+  assert.equal(uuidHits.length, 2);
+  const dropChange = report.findings.find((f) => f.kind === "effect-change" && f.changeId === "dropId");
+  assert.ok(dropChange);
+
+  const { cleanedIds, errors } = await cleanEntityFindingsBatch([uuidHits[1], dropChange]);
+  assert.equal(errors.length, 0);
+  assert.equal(cleanedIds.length, 2);
+  assert.equal(actorDoc.system.details.biography.value, `<div data-loreframe-pin-uuid="Actor.pin1"></div><p>${linkLong} and Bolt</p>`);
+  assert.deepEqual(effectDoc.system.changes.map((c) => c._id), ["keepId"]);
 });

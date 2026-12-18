@@ -203,7 +203,7 @@ export function createAuditReport({
 }) {
   const summary = buildAuditSummary({ scenes, uuids, settings, flags, extras });
   const base = {
-    schemaVersion: 2,
+    schemaVersion: 3,
     generatedAt: new Date().toISOString(),
     meta,
     thresholds,
@@ -465,6 +465,13 @@ export function formatReportMarkdown(report, lang = "en") {
         `| ${escapeMdCell(src)} | \`${escapeMdCell(item.fieldPath)}\` | \`${escapeMdCell(item.rawUuid)}\` | ${escapeMdCell(item.label || "—")} | ${escapeMdCell(cand)} |`
       );
     }
+    if (uuids.items.length > 100) {
+      lines.push(
+        ru
+          ? `\n_…и ещё ${uuids.items.length - 100} записей (см. JSON-отчёт)._`
+          : `\n_…and ${uuids.items.length - 100} more (see JSON export)._`
+      );
+    }
   }
   lines.push("");
 
@@ -522,6 +529,13 @@ export function formatReportMarkdown(report, lang = "en") {
         `| \`${escapeMdCell(st.key)}\` | \`${escapeMdCell(st.namespace)}\` | ${st.status} | ${st.formattedSize} |`
       );
     }
+    if (settings.items.length > 80) {
+      lines.push(
+        ru
+          ? `\n_…и ещё ${settings.items.length - 80} настроек (см. JSON-отчёт)._`
+          : `\n_…and ${settings.items.length - 80} more settings (see JSON export)._`
+      );
+    }
   }
   lines.push("");
 
@@ -565,6 +579,13 @@ export function formatReportMarkdown(report, lang = "en") {
     for (const grp of flags.groups.slice(0, 80)) {
       lines.push(
         `| \`${escapeMdCell(grp.namespace)}\` | ${grp.status} | ${grp.docCount} | ${(grp.docTypes ?? []).join(", ")} | ${grp.formattedSize} |`
+      );
+    }
+    if (flags.groups.length > 80) {
+      lines.push(
+        ru
+          ? `\n_…и ещё ${flags.groups.length - 80} групп флагов (см. JSON-отчёт)._`
+          : `\n_…and ${flags.groups.length - 80} more flag groups (see JSON export)._`
       );
     }
   }
@@ -867,6 +888,10 @@ export function formatReportHtmlBody(report, options = {}) {
     }))
   ];
 
+  const uuidOmitted = Math.max(0, (uuids.items?.length ?? 0) - 100);
+  const settingsOmitted = Math.max(0, (settings.items?.length ?? 0) - 50);
+  const flagsOmitted = Math.max(0, (flags.groups?.length ?? 0) - 50);
+  const storageOmitted = settingsOmitted + flagsOmitted;
   const storageRowsHtml = storageCombinedRows
     .map((r) => {
       const sevClass =
@@ -1068,7 +1093,7 @@ export function formatReportHtmlBody(report, options = {}) {
     <h3><span>${escapeHtml(t.sectionUuids)} (${uuids.brokenCount ?? 0})</span></h3>
     ${
       uuidRowsHtml
-        ? `<div class="waifu-table-wrap"><table class="waifu-table"><thead><tr><th>${escapeHtml(t.colSource)}</th><th>${escapeHtml(t.colPath)}</th><th>${escapeHtml(t.colBroken)}</th><th>${escapeHtml(t.colReason)}</th><th>${escapeHtml(t.colCandidate)}</th></tr></thead><tbody>${uuidRowsHtml}</tbody></table></div>`
+        ? `<div class="waifu-table-wrap"><table class="waifu-table"><thead><tr><th>${escapeHtml(t.colSource)}</th><th>${escapeHtml(t.colPath)}</th><th>${escapeHtml(t.colBroken)}</th><th>${escapeHtml(t.colReason)}</th><th>${escapeHtml(t.colCandidate)}</th></tr></thead><tbody>${uuidRowsHtml}</tbody></table></div>${uuidOmitted ? `<p class="waifu-empty">${escapeHtml(ru ? `…и ещё ${uuidOmitted} записей (см. JSON).` : `…and ${uuidOmitted} more (see JSON export).`)}</p>` : ""}`
         : `<p class="waifu-empty">${escapeHtml(t.noBrokenUuids)}</p>`
     }
   </section>
@@ -1077,7 +1102,7 @@ export function formatReportHtmlBody(report, options = {}) {
     <h3><span>${escapeHtml(t.sectionStorage)}</span></h3>
     ${
       storageRowsHtml
-        ? `<div class="waifu-table-wrap"><table class="waifu-table"><thead><tr><th>${escapeHtml(t.colNs)}</th><th>${escapeHtml(t.colKey)}</th><th>${escapeHtml(t.colStatus)}</th><th>${escapeHtml(t.colDocs)}</th><th>${escapeHtml(t.colSize)}</th></tr></thead><tbody>${storageRowsHtml}</tbody></table></div>`
+        ? `<div class="waifu-table-wrap"><table class="waifu-table"><thead><tr><th>${escapeHtml(t.colNs)}</th><th>${escapeHtml(t.colKey)}</th><th>${escapeHtml(t.colStatus)}</th><th>${escapeHtml(t.colDocs)}</th><th>${escapeHtml(t.colSize)}</th></tr></thead><tbody>${storageRowsHtml}</tbody></table></div>${storageOmitted ? `<p class="waifu-empty">${escapeHtml(ru ? `…и ещё ${storageOmitted} записей (см. JSON).` : `…and ${storageOmitted} more (see JSON export).`)}</p>` : ""}`
         : `<p class="waifu-empty">${escapeHtml(t.noStorageIssues)}</p>`
     }
   </section>
@@ -1116,28 +1141,28 @@ export function formatReportHtml(report, options = {}) {
   const standaloneCss = `
 :root { color-scheme: dark; }
 .waifu-root {
-  --surface-0: #0e1016; --surface-1: #151821; --surface-2: #1c202c; --surface-3: #252a38;
-  --line: rgb(255 255 255 / 0.08); --line-strong: rgb(255 255 255 / 0.16);
-  --text: #f0ece1; --text-2: #bfb9ab; --text-3: #9e988c;
-  --acc-brass: #d8aa5f; --acc-embers: #e5784f; --acc-arcane: #a486ff;
+  --surface-0: #0b0d12; --surface-1: #12151d; --surface-2: #1a1e28; --surface-3: #222633;
+  --line: rgb(242 236 224 / 0.11); --line-strong: rgb(242 236 224 / 0.21);
+  --text: #f0ede6; --text-2: #c6c3bc; --text-3: #a6a29a;
+  --acc-brass: #e2b46a; --acc-embers: #e5784f; --acc-arcane: #a486ff;
   --acc-forest: #63c393; --acc-frost: #72baea; --acc-rose: #e37fa4;
   --accent: var(--acc-brass); --accent-ink: #191105;
   --accent-soft: color-mix(in oklab, var(--accent) 16%, var(--surface-1));
   --accent-line: color-mix(in oklab, var(--accent) 46%, transparent);
   --hp: #ea7670; --heal: #62c78e; --temp: #5faee8; --arcane: #a486ff; --warn: #eab450;
-  --r-xs: 4px; --r-sm: 6px; --r-md: 10px; --r-lg: 14px;
+  --r-xs: 4px; --r-sm: 6px; --r-md: 7px; --r-lg: 9px;
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px;
   --font-ui: "Onest Variable", "Onest", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-display: var(--font-ui);
-  --font-num: var(--font-ui);
+  --font-display: "Unbounded", var(--font-ui);
   --font-mono: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+  --font-num: var(--font-mono);
   --shadow-1: 0 1px 0 rgb(255 255 255 / 0.05) inset, 0 8px 24px rgb(0 0 0 / 0.36);
 }
 .waifu-root[data-theme="parchment"] {
   color-scheme: light;
-  --surface-0: #efe8d8; --surface-1: #f8f4ea; --surface-2: #e7decb; --surface-3: #ddd1b8;
+  --surface-0: #f4efe6; --surface-1: #faf7f1; --surface-2: #ece6da; --surface-3: #e4ddd0;
   --line: rgb(65 42 14 / 0.12); --line-strong: rgb(65 42 14 / 0.24);
-  --text: #1c160d; --text-2: #43392b; --text-3: #5f5342; --accent-ink: #fffaf0;
+  --text: #1c1915; --text-2: #43392b; --text-3: #564f46; --accent-ink: #fffaf0;
   --hp: #a1231c; --heal: #1e5e3a; --temp: #185888; --arcane: #562cd4; --warn: #6f4e13;
   --acc-brass: #714e16; --acc-embers: #903819; --acc-arcane: #562cd4;
   --acc-forest: #1f5e3e; --acc-frost: #175783; --acc-rose: #a01c4c;
@@ -1355,12 +1380,12 @@ export function formatReportJournalHtml(report, lang = "en") {
       : `<p>${escapeHtml(ru ? "Проблем со сценами нет." : "No scene issues detected.")}</p>`,
     `<h2>${escapeHtml(ru ? "Ссылки @UUID" : "@UUID References")} (${uuidStats.validCount}/${uuidStats.totalScanned} OK, ${uuids.brokenCount ?? 0} ${escapeHtml(ru ? "битых" : "broken")})</h2>`,
     uuidRows
-      ? `<table><thead><tr><th>${escapeHtml(ru ? "Источник" : "Source")}</th><th>${escapeHtml(ru ? "Путь" : "Path")}</th><th>UUID</th><th>${escapeHtml(ru ? "Кандидат" : "Candidate")}</th></tr></thead><tbody>${uuidRows}</tbody></table>`
+      ? `<table><thead><tr><th>${escapeHtml(ru ? "Источник" : "Source")}</th><th>${escapeHtml(ru ? "Путь" : "Path")}</th><th>UUID</th><th>${escapeHtml(ru ? "Кандидат" : "Candidate")}</th></tr></thead><tbody>${uuidRows}</tbody></table>${(uuids.items?.length ?? 0) > 100 ? `<p><em>${escapeHtml(ru ? `…и ещё ${uuids.items.length - 100} записей.` : `…and ${uuids.items.length - 100} more.`)}</em></p>` : ""}`
       : `<p>${escapeHtml(ru ? "Битых ссылок не обнаружено." : "No broken @UUID links.")}</p>`,
     `<h2>${escapeHtml(ru ? "Настройки и флаги" : "Settings & Flags")}</h2>`,
     `<p>${escapeHtml(ru ? "World settings" : "World settings")}: ${escapeHtml(storageStats.formattedSettingsSize)} • ${escapeHtml(ru ? "Можно освободить (сироты)" : "Reclaimable (orphaned)")}: ${escapeHtml(storageStats.formattedReclaimableTotal)} (${storageStats.reclaimablePercent}%)</p>`,
     flagRows
-      ? `<table><thead><tr><th>Namespace</th><th>${escapeHtml(ru ? "Статус" : "Status")}</th><th>${escapeHtml(ru ? "Документов" : "Docs")}</th><th>${escapeHtml(ru ? "Размер" : "Size")}</th></tr></thead><tbody>${flagRows}</tbody></table>`
+      ? `<table><thead><tr><th>Namespace</th><th>${escapeHtml(ru ? "Статус" : "Status")}</th><th>${escapeHtml(ru ? "Документов" : "Docs")}</th><th>${escapeHtml(ru ? "Размер" : "Size")}</th></tr></thead><tbody>${flagRows}</tbody></table>${(flags.groups?.length ?? 0) > 80 ? `<p><em>${escapeHtml(ru ? `…и ещё ${flags.groups.length - 80} групп.` : `…and ${flags.groups.length - 80} more groups.`)}</em></p>` : ""}`
       : `<p>${escapeHtml(ru ? "Осиротевших или раздутых флагов нет." : "No orphaned or bloated flags.")}</p>`
   ]
     .filter(Boolean)

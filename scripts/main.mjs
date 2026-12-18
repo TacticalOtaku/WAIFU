@@ -248,9 +248,7 @@ function createPublicApi() {
 
 Hooks.once("init", () => {
   registerModuleSettings();
-  const loadTemplatesFn =
-    foundry.applications?.handlebars?.loadTemplates ?? globalThis.loadTemplates;
-  loadTemplatesFn?.([
+  foundry.applications.handlebars.loadTemplates([
     `modules/${MODULE_ID}/templates/masthead.hbs`,
     `modules/${MODULE_ID}/templates/main.hbs`,
     `modules/${MODULE_ID}/templates/entity-masthead.hbs`,
@@ -304,9 +302,8 @@ Hooks.on("renderSettings", (_app, element) => {
   if (element.querySelector("#waifu-open-audit-btn")) return;
 
   const targetSection =
-    element.querySelector("#settings-game") ??
-    element.querySelector(".settings-sidebar") ??
-    element.querySelector("#settings") ??
+    element.querySelector("section.settings") ??
+    element.querySelector(".settings") ??
     element;
 
   const button = document.createElement("button");

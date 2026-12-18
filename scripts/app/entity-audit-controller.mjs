@@ -38,9 +38,7 @@ function getKindBadgeLabel(finding, t) {
 }
 
 function extractDragPayload(event) {
-  const TextEditorImpl =
-    foundry?.applications?.ux?.TextEditor?.implementation
-    ?? globalThis.TextEditor;
+  const TextEditorImpl = foundry.applications.ux.TextEditor.implementation;
   if (typeof TextEditorImpl?.getDragEventData === "function") {
     try {
       const parsed = TextEditorImpl.getDragEventData(event);
@@ -189,14 +187,14 @@ export class EntityAuditController {
     }
 
     if (targetMeta.kind === "folder") {
-      const folder = await globalThis.fromUuid?.(targetMeta.uuid);
+      const folder = await fromUuid(targetMeta.uuid);
       if (!folder) {
         throw new Error(this._t("WAIFU.EntityAudit.TargetMissing", { name: targetMeta.name }));
       }
       return collectFolderDocuments(folder);
     }
 
-    const doc = await globalThis.fromUuid?.(targetMeta.uuid);
+    const doc = await fromUuid(targetMeta.uuid);
     if (!doc) {
       throw new Error(this._t("WAIFU.EntityAudit.TargetMissing", { name: targetMeta.name }));
     }
@@ -242,7 +240,11 @@ export class EntityAuditController {
 
         const entries = this._collectDedupedEntries();
         if (entries.length === 0) {
-          return auditEntityBatch([], { modules: [], activeModuleIds: [] });
+          return auditEntityBatch([], {
+            activeModuleIds: new Set(),
+            installedModuleIds: new Set(),
+            systemId: game.system?.id ?? ""
+          });
         }
 
         const startPct = resolveFromSource ? 38 : 10;
@@ -363,7 +365,7 @@ export class EntityAuditController {
           return { unsupported: true };
         }
 
-        const doc = await globalThis.fromUuid?.(uuid);
+        const doc = await fromUuid(uuid);
         if (signal.aborted) return { aborted: true };
         if (!doc) {
           return { missing: uuid };
@@ -690,7 +692,7 @@ export class EntityAuditController {
 
   async openDocumentSheet(uuid) {
     if (!uuid) return;
-    const doc = await globalThis.fromUuid?.(uuid);
+    const doc = await fromUuid(uuid);
     doc?.sheet?.render?.(true);
   }
 

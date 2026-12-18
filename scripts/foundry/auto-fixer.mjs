@@ -10,8 +10,28 @@ async function yieldFrameIfDue(state, minIntervalMs = 36) {
   state.lastYieldAt = performance.now();
 }
 
+function forcedDeletion() {
+  return new foundry.data.operators.ForcedDeletion();
+}
+
+function forcedReplacement(value) {
+  return foundry.data.operators.ForcedReplacement.create(value);
+}
+
+function buildFlagUpdate(prefix, docFlags, namespace, value, remove = false) {
+  const path = prefix ? `${prefix}.${namespace}` : namespace;
+  if (!namespace.includes(".")) {
+    return { [path]: remove ? forcedDeletion() : forcedReplacement(value) };
+  }
+  const nextFlags = foundry.utils.deepClone(docFlags ?? {});
+  if (remove) delete nextFlags[namespace];
+  else nextFlags[namespace] = value;
+  const rootKey = prefix || "flags";
+  return { [rootKey]: forcedReplacement(nextFlags) };
+}
+
 /**
- * Update a single Scene / Level / Tile image path in Foundry v14.
+ * Update a single Scene Level or Tile image path in Foundry v14.
  * @param {Scene} scene
  * @param {Object} asset
  * @param {string} targetPath
@@ -29,18 +49,44 @@ async function updateSceneSlotPath(scene, asset, targetPath) {
     ]);
     return;
   }
-  if (asset.slotType === "scene-background") {
-    await scene.update({ "background.src": targetPath });
-    return;
-  }
-  if (asset.slotType === "scene-foreground") {
-    await scene.update({ foreground: targetPath });
+  if (asset.slotType === "level-fog" && asset.levelId) {
+    await scene.updateEmbeddedDocuments("Level", [
+      { _id: asset.levelId, "fog.src": targetPath }
+    ]);
     return;
   }
   if (asset.slotType === "tile" && asset.tileId) {
     await scene.updateEmbeddedDocuments("Tile", [
       { _id: asset.tileId, "texture.src": targetPath }
     ]);
+  }
+}
+
+async function applyBatchedSceneSlotPaths(scene, usages, targetPath) {
+  const levelUpdates = new Map();
+  const tileUpdates = [];
+  for (const usage of usages) {
+    if (usage.slotType === "level-background" && usage.levelId) {
+      const entry = levelUpdates.get(usage.levelId) ?? { _id: usage.levelId };
+      entry["background.src"] = targetPath;
+      levelUpdates.set(usage.levelId, entry);
+    } else if (usage.slotType === "level-foreground" && usage.levelId) {
+      const entry = levelUpdates.get(usage.levelId) ?? { _id: usage.levelId };
+      entry["foreground.src"] = targetPath;
+      levelUpdates.set(usage.levelId, entry);
+    } else if (usage.slotType === "level-fog" && usage.levelId) {
+      const entry = levelUpdates.get(usage.levelId) ?? { _id: usage.levelId };
+      entry["fog.src"] = targetPath;
+      levelUpdates.set(usage.levelId, entry);
+    } else if (usage.slotType === "tile" && usage.tileId) {
+      tileUpdates.push({ _id: usage.tileId, "texture.src": targetPath });
+    }
+  }
+  if (levelUpdates.size) {
+    await scene.updateEmbeddedDocuments("Level", [...levelUpdates.values()]);
+  }
+  if (tileUpdates.length) {
+    await scene.updateEmbeddedDocuments("Tile", tileUpdates);
   }
 }
 
@@ -94,21 +140,29 @@ export async function convertSceneAssetsToWebp(assets, thresholds, options = {})
         continue;
       }
 
+      const byScene = new Map();
       for (const usage of usages) {
-        const scene = game.scenes.get(usage.sceneId);
+        const list = byScene.get(usage.sceneId) ?? [];
+        list.push(usage);
+        byScene.set(usage.sceneId, list);
+      }
+      for (const [sceneId, sceneUsages] of byScene.entries()) {
+        const scene = game.scenes.get(sceneId);
         if (!scene) continue;
-        await updateSceneSlotPath(scene, usage, uploaded.targetPath);
-        changedSlots.push({
-          sceneId: usage.sceneId,
-          slotType: usage.slotType,
-          levelId: usage.levelId ?? null,
-          tileId: usage.tileId ?? null,
-          oldSrc: src,
-          newSrc: uploaded.targetPath,
-          webpBytes: uploaded.webpBytes,
-          width: uploaded.width,
-          height: uploaded.height
-        });
+        await applyBatchedSceneSlotPaths(scene, sceneUsages, uploaded.targetPath);
+        for (const usage of sceneUsages) {
+          changedSlots.push({
+            sceneId: usage.sceneId,
+            slotType: usage.slotType,
+            levelId: usage.levelId ?? null,
+            tileId: usage.tileId ?? null,
+            oldSrc: src,
+            newSrc: uploaded.targetPath,
+            webpBytes: uploaded.webpBytes,
+            width: uploaded.width,
+            height: uploaded.height
+          });
+        }
       }
 
       convertedCount += 1;
@@ -209,6 +263,7 @@ export async function disableLightAnimations(sceneId, lightIds) {
  * @returns {Promise<boolean>}
  */
 export async function patchDocumentUuidOccurrence(occurrence, action) {
+  if (!occurrence || occurrence.readOnly) return false;
   const doc = await fromUuid(occurrence.targetUuid);
   if (!doc) return false;
 
@@ -264,13 +319,7 @@ export async function patchDocumentUuidOccurrence(occurrence, action) {
     if (nsClone === undefined) return false;
     const patchedNs = applyPatchAtPath(nsClone, segments.slice(2), occurrence, action);
     if (patchedNs === nsClone) return false;
-    if (!namespace.includes(".")) {
-      await doc.update({ [`flags.==${namespace}`]: patchedNs });
-    } else {
-      const allFlags = foundry.utils.deepClone(doc.flags ?? {});
-      allFlags[namespace] = patchedNs;
-      await doc.update({ "==flags": allFlags });
-    }
+    await doc.update(buildFlagUpdate("flags", doc.flags, namespace, patchedNs));
     return true;
   }
 
@@ -283,9 +332,9 @@ export async function patchDocumentUuidOccurrence(occurrence, action) {
     if (patchedSystem === rawSystem) return false;
     const topKey = segments[1];
     if (topKey && !String(topKey).includes(".") && typeof doc.system?.[topKey] !== "undefined") {
-      await doc.update({ [`system.==${topKey}`]: patchedSystem[topKey] });
+      await doc.update({ [`system.${topKey}`]: forcedReplacement(patchedSystem[topKey]) });
     } else {
-      await doc.update({ "==system": patchedSystem });
+      await doc.update({ system: forcedReplacement(patchedSystem) });
     }
     return true;
   }
@@ -296,7 +345,7 @@ export async function patchDocumentUuidOccurrence(occurrence, action) {
       : foundry.utils.deepClone(doc.behaviors ?? []);
     const patched = applyPatchAtPath(behaviors, segments.slice(1), occurrence, action);
     if (patched === behaviors) return false;
-    await doc.update({ "==behaviors": patched });
+    await doc.update({ behaviors: forcedReplacement(patched) });
     return true;
   }
 
@@ -462,16 +511,17 @@ export async function restoreBackupPayload(payload, options = {}) {
   const existingSettings = worldStorage
     ? worldStorage.contents ?? [...worldStorage.values()]
     : [];
-  const SettingClass = getDocumentClass?.("Setting") ?? worldStorage?.documentClass;
+  const SettingClass = getDocumentClass("Setting");
 
   for (const rec of settingsList) {
     if (signal?.aborted) break;
     currentStep += 1;
-    if (!rec?.key) continue;
+    if (!rec?.key || !String(rec.key).includes(".")) continue;
     onProgress?.({ current: currentStep, total: totalSteps, detail: `Setting: ${rec.key}` });
     try {
       const existing = existingSettings.find((s) => s.key === rec.key);
       if (existing) {
+        // Foundry 14.371 forbids reassigning key/user; update value only.
         await existing.update({ value: rec.value });
         restoredSettings += 1;
       } else if (SettingClass?.create) {
@@ -495,13 +545,9 @@ export async function restoreBackupPayload(payload, options = {}) {
     try {
       const doc = await fromUuid(rec.docUuid);
       if (!doc) continue;
-      if (!rec.namespace.includes(".")) {
-        await doc.update({ [`flags.==${rec.namespace}`]: foundry.utils.deepClone(rec.value) });
-      } else {
-        const nextFlags = foundry.utils.deepClone(doc.flags ?? {});
-        nextFlags[rec.namespace] = foundry.utils.deepClone(rec.value);
-        await doc.update({ "==flags": nextFlags });
-      }
+      await doc.update(
+        buildFlagUpdate("flags", doc.flags, rec.namespace, foundry.utils.deepClone(rec.value))
+      );
       restoredFlags += 1;
     } catch (error) {
       errors.push(`Flag ${rec.docUuid} (${rec.namespace}): ${error?.message || String(error)}`);
@@ -558,13 +604,7 @@ export async function deleteSingleDocumentFlag(docUuid, namespace) {
   if (!docUuid || !namespace) return false;
   const doc = await fromUuid(docUuid);
   if (!doc || doc.flags?.[namespace] === undefined) return false;
-  if (!namespace.includes(".")) {
-    await doc.update({ [`flags.-=${namespace}`]: null });
-  } else {
-    const nextFlags = foundry.utils.deepClone(doc.flags ?? {});
-    delete nextFlags[namespace];
-    await doc.update({ "==flags": nextFlags });
-  }
+  await doc.update(buildFlagUpdate("flags", doc.flags, namespace, null, true));
   return true;
 }
 
@@ -574,7 +614,8 @@ export async function deleteSingleDocumentFlag(docUuid, namespace) {
  * @returns {Promise<{ deletedCount: number, archiveFilename: string | null }>}
  */
 export async function archiveAndPruneChatMessages(options = {}) {
-  const keepLast = Math.max(0, Number(options.keepLast) || 100);
+  const rawKeep = options.keepLast ?? 100;
+  const keepLast = Number.isFinite(Number(rawKeep)) ? Math.max(0, Number(rawKeep)) : 100;
   const exportFirst = options.exportFirst !== false;
   const allMessages = [...(game.messages ?? [])].sort(
     (a, b) => (Number(a.timestamp) || 0) - (Number(b.timestamp) || 0)
@@ -603,7 +644,7 @@ export async function archiveAndPruneChatMessages(options = {}) {
     foundry.utils.saveDataToFile(html, "text/html", archiveFilename);
   }
 
-  const ChatMessageClass = getDocumentClass?.("ChatMessage") ?? globalThis.ChatMessage;
+  const ChatMessageClass = getDocumentClass("ChatMessage");
   const ids = toPrune.map((m) => m.id).filter(Boolean);
   for (let i = 0; i < ids.length; i += 200) {
     await ChatMessageClass.deleteDocuments(ids.slice(i, i + 200));
@@ -620,7 +661,7 @@ export async function archiveAndPruneChatMessages(options = {}) {
 export async function cleanupStaleCombats(combatIds) {
   const validIds = (combatIds ?? []).filter((id) => game.combats?.has?.(id));
   if (!validIds.length) return 0;
-  const CombatClass = getDocumentClass?.("Combat") ?? globalThis.Combat;
+  const CombatClass = getDocumentClass("Combat");
   await CombatClass.deleteDocuments(validIds);
   return validIds.length;
 }
@@ -723,13 +764,7 @@ export async function deleteFlagGroup(group, options = {}) {
     try {
       const doc = await fromUuid(target.docUuid);
       if (!doc || doc.flags?.[namespace] === undefined) continue;
-      if (!namespace.includes(".")) {
-        await doc.update({ [`flags.-=${namespace}`]: null });
-      } else {
-        const nextFlags = foundry.utils.deepClone(doc.flags ?? {});
-        delete nextFlags[namespace];
-        await doc.update({ "==flags": nextFlags });
-      }
+      await doc.update(buildFlagUpdate("flags", doc.flags, namespace, null, true));
       removed += 1;
       onDeletedTarget?.(target);
     } catch (error) {
@@ -812,6 +847,13 @@ export async function cleanEntityFindingsBatch(findings = [], options = {}) {
   const total = list.length;
   let current = 0;
   const frameState = { lastYieldAt: 0 };
+  const docCache = new Map();
+  const resolveCached = async (f) => {
+    if (!docCache.has(f.targetUuid)) {
+      docCache.set(f.targetUuid, await resolveEntityTargetDocument(f));
+    }
+    return docCache.get(f.targetUuid);
+  };
 
   for (const f of sequential) {
     if (signal?.aborted) {
@@ -823,28 +865,18 @@ export async function cleanEntityFindingsBatch(findings = [], options = {}) {
     await yieldFrameIfDue(frameState);
 
     try {
-      const doc = await resolveEntityTargetDocument(f);
+      const doc = await resolveCached(f);
       if (!doc) continue;
 
       if (f.kind === "flag") {
         if (doc.flags?.[f.namespace] === undefined) continue;
-        if (!f.namespace.includes(".")) {
-          await doc.update({ [`flags.-=${f.namespace}`]: null });
-        } else {
-          const nextFlags = foundry.utils.deepClone(doc.flags ?? {});
-          delete nextFlags[f.namespace];
-          await doc.update({ "==flags": nextFlags });
-        }
+        await doc.update(buildFlagUpdate("flags", doc.flags, f.namespace, null, true));
         cleanedIds.push(f.id);
       } else if (f.kind === "prototype-flag") {
         if (doc.prototypeToken?.flags?.[f.namespace] === undefined) continue;
-        if (!f.namespace.includes(".")) {
-          await doc.update({ [`prototypeToken.flags.-=${f.namespace}`]: null });
-        } else {
-          const nextFlags = foundry.utils.deepClone(doc.prototypeToken?.flags ?? {});
-          delete nextFlags[f.namespace];
-          await doc.update({ "==prototypeToken.flags": nextFlags });
-        }
+        await doc.update(
+          buildFlagUpdate("prototypeToken.flags", doc.prototypeToken?.flags, f.namespace, null, true)
+        );
         cleanedIds.push(f.id);
       } else if (f.kind === "uuid-string" && f.uuidRef) {
         const ok = await patchDocumentUuidOccurrence(
@@ -852,7 +884,9 @@ export async function cleanEntityFindingsBatch(findings = [], options = {}) {
             targetUuid: f.targetUuid,
             pathSegments: f.pathSegments,
             syntax: f.uuidRef.syntax,
-            rawUuid: f.uuidRef.rawUuid
+            rawUuid: f.uuidRef.rawUuid,
+            rawMatch: f.uuidRef.rawMatch,
+            index: f.uuidRef.index
           },
           { mode: "unlink" }
         );
@@ -872,7 +906,7 @@ export async function cleanEntityFindingsBatch(findings = [], options = {}) {
           if (subKey === "texture" && f.pathSegments[2] === "src") {
             await doc.update({ "prototypeToken.texture.src": "" });
           } else {
-            await doc.update({ "==prototypeToken": nextProto });
+            await doc.update({ prototypeToken: forcedReplacement(nextProto) });
           }
           cleanedIds.push(f.id);
         } else if (rootKey === "system") {
@@ -883,9 +917,9 @@ export async function cleanEntityFindingsBatch(findings = [], options = {}) {
           const nextSys = clearValueAtPath(rawSys, f.pathSegments.slice(1));
           const topKey = f.pathSegments[1];
           if (topKey && !String(topKey).includes(".") && doc.system?.[topKey] !== undefined) {
-            await doc.update({ [`system.==${topKey}`]: nextSys[topKey] });
+            await doc.update({ [`system.${topKey}`]: forcedReplacement(nextSys[topKey]) });
           } else {
-            await doc.update({ "==system": nextSys });
+            await doc.update({ system: forcedReplacement(nextSys) });
           }
           cleanedIds.push(f.id);
         } else {
@@ -910,15 +944,25 @@ export async function cleanEntityFindingsBatch(findings = [], options = {}) {
     await yieldFrameIfDue(frameState);
 
     try {
-      const effectDoc = await resolveEntityTargetDocument(sample);
+      const effectDoc = await resolveCached(sample);
       if (!effectDoc) continue;
-      const existingChanges = Array.isArray(effectDoc.changes)
-        ? effectDoc.changes.map((c) =>
+      const rawChanges = effectDoc.system?.changes;
+      const existingChanges = Array.isArray(rawChanges)
+        ? rawChanges.map((c) =>
             typeof c?.toObject === "function" ? c.toObject() : foundry.utils.deepClone(c)
           )
         : [];
       const indicesToRemove = new Set();
       for (const f of groupFindings) {
+        if (f.changeId) {
+          const idIdx = existingChanges.findIndex(
+            (c, i) => !indicesToRemove.has(i) && c?._id === f.changeId
+          );
+          if (idIdx >= 0) {
+            indicesToRemove.add(idIdx);
+            continue;
+          }
+        }
         const idx = f.changeIndex;
         if (
           Number.isInteger(idx) &&
@@ -939,7 +983,7 @@ export async function cleanEntityFindingsBatch(findings = [], options = {}) {
       }
       if (!indicesToRemove.size) continue;
       const nextChanges = existingChanges.filter((_c, idx) => !indicesToRemove.has(idx));
-      await effectDoc.update({ changes: nextChanges });
+      await effectDoc.update({ "system.changes": nextChanges });
       for (const f of groupFindings) cleanedIds.push(f.id);
     } catch (error) {
       errors.push(`${sample.rootName} (${sample.targetName}): ${error?.message || String(error)}`);

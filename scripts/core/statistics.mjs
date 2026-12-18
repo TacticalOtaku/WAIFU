@@ -118,7 +118,9 @@ export function buildReportStatistics(report) {
     ? settings.allItems
     : settingItems;
   const flagGroups = Array.isArray(flags.groups) ? flags.groups : [];
-  const flagEntries = Array.isArray(flags.items) ? flags.items : [];
+  const flagEntries = Array.isArray(flags.items)
+    ? flags.items
+    : flagGroups.flatMap((g) => g.targets ?? []);
 
   // ── 1. Scenes & Media Statistics ────────────────────────────────────────
   const totalScenes = Number(scenes.totalScenes) || sceneItems.length;
@@ -135,6 +137,7 @@ export function buildReportStatistics(report) {
   let otherFormatCount = 0;
   let knownImageBytes = 0;
   let unoptimizedKnownBytes = 0;
+  const seenBytePaths = new Set();
 
   if (allAssets.length > 0) {
     for (const asset of allAssets) {
@@ -145,8 +148,12 @@ export function buildReportStatistics(report) {
       else otherFormatCount += 1;
 
       if (Number.isFinite(asset.byteSize) && asset.byteSize > 0) {
-        knownImageBytes += asset.byteSize;
-        if (asset.isUnoptimizedRaster) unoptimizedKnownBytes += asset.byteSize;
+        const pathKey = asset.src || null;
+        if (!pathKey || !seenBytePaths.has(pathKey)) {
+          if (pathKey) seenBytePaths.add(pathKey);
+          knownImageBytes += asset.byteSize;
+          if (asset.isUnoptimizedRaster) unoptimizedKnownBytes += asset.byteSize;
+        }
       }
     }
   } else {
@@ -308,13 +315,15 @@ export function buildReportStatistics(report) {
     "missing-pack": 0,
     "missing-embedded": 0,
     "missing-anchor": 0,
+    "legacy-format": 0,
     malformed: 0
   };
   const bySyntax = {
     enricher: 0,
     "html-link": 0,
     "bare-uuid": 0,
-    "from-uuid": 0
+    "from-uuid": 0,
+    "loreframe-bookmark": 0
   };
   const docTypeCounts = new Map();
   const rootDocCounts = new Map();
@@ -407,27 +416,38 @@ export function buildReportStatistics(report) {
     orphaned: { state: "orphaned", count: 0, bytes: 0 }
   };
 
-  for (const st of allSettingItems) {
-    const state =
-      st.moduleState && Object.hasOwn(settingsByStateMap, st.moduleState)
-        ? st.moduleState
-        : st.isOrphaned || st.status === "orphaned"
-          ? "orphaned"
-          : st.isInactive || st.status === "inactive"
-            ? "inactive"
-            : "active";
-    settingsByStateMap[state].count += 1;
-    settingsByStateMap[state].bytes += Number(st.bytes) || 0;
+  if (settings.stateSummary && typeof settings.stateSummary === "object") {
+    for (const state of Object.keys(settingsByStateMap)) {
+      const bucket = settings.stateSummary[state];
+      if (!bucket) continue;
+      settingsByStateMap[state].count = Number(bucket.count) || 0;
+      settingsByStateMap[state].bytes = Number(bucket.bytes) || 0;
+    }
+  } else {
+    for (const st of allSettingItems) {
+      const state =
+        st.moduleState && Object.hasOwn(settingsByStateMap, st.moduleState)
+          ? st.moduleState
+          : st.isOrphaned || st.status === "orphaned"
+            ? "orphaned"
+            : st.isInactive || st.status === "inactive"
+              ? "inactive"
+              : "active";
+      settingsByStateMap[state].count += 1;
+      settingsByStateMap[state].bytes += Number(st.bytes) || 0;
+    }
+
+    // Fallback when settings.allItems wasn't populated (e.g., partial report fixture)
+    const measuredFallback = Object.values(settingsByStateMap).reduce((s, r) => s + r.bytes, 0);
+    if (totalSettingsBytes > measuredFallback && allSettingItems === settingItems) {
+      const diff = totalSettingsBytes - measuredFallback;
+      settingsByStateMap.active.bytes += diff;
+      const extraCount = Math.max(0, (Number(settings.totalSettingsCount) || 0) - allSettingItems.length);
+      settingsByStateMap.active.count += extraCount;
+    }
   }
 
-  // Fallback when settings.allItems wasn't populated (e.g., partial report fixture)
   const measuredSettingsSum = Object.values(settingsByStateMap).reduce((s, r) => s + r.bytes, 0);
-  if (totalSettingsBytes > measuredSettingsSum && allSettingItems === settingItems) {
-    const diff = totalSettingsBytes - measuredSettingsSum;
-    settingsByStateMap.active.bytes += diff;
-    const extraCount = Math.max(0, (Number(settings.totalSettingsCount) || 0) - allSettingItems.length);
-    settingsByStateMap.active.count += extraCount;
-  }
 
   const settingsByState = Object.values(settingsByStateMap).map((row) => ({
     ...row,
@@ -563,6 +583,29 @@ export function buildReportStatistics(report) {
   };
 
   // ── 4. Multi-Domain Severity Matrix ─────────────────────────────────────
+  const assetMatrixRow = (() => {
+    if (!allAssets.length) {
+      return {
+        critical: pngCount,
+        warning: otherRasterCount + Math.max(0, (Number(scenes.oversizedAssetsCount) || 0) - pngCount),
+        info: videoCount + otherFormatCount,
+        ok: webpCount,
+        total: totalAssets
+      };
+    }
+    let critical = 0;
+    let warning = 0;
+    let info = 0;
+    let ok = 0;
+    for (const asset of allAssets) {
+      if (asset.isPng) critical += 1;
+      else if (asset.isUnoptimizedRaster || asset.isOversized) warning += 1;
+      else if (asset.isWebp) ok += 1;
+      else info += 1;
+    }
+    return { critical, warning, info, ok, total: allAssets.length };
+  })();
+
   const domainMatrix = [
     {
       id: "scenes",
@@ -572,14 +615,7 @@ export function buildReportStatistics(report) {
       ok: healthyScenes,
       total: totalScenes
     },
-    {
-      id: "assets",
-      critical: pngCount,
-      warning: otherRasterCount + Math.max(0, (Number(scenes.oversizedAssetsCount) || 0) - pngCount),
-      info: videoCount + otherFormatCount,
-      ok: webpCount,
-      total: totalAssets
-    },
+    { id: "assets", ...assetMatrixRow },
     {
       id: "uuids",
       critical: uuidItems.filter((i) => i.severity === "critical").length,

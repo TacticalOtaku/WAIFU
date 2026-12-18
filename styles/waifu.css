@@ -738,14 +738,6 @@
   text-overflow: ellipsis;
 }
 
-.waifu-mini-row-sub {
-  font-size: var(--t-xs);
-  color: var(--text-3);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .waifu-mini-metric {
   flex: none;
   font: 600 var(--t-xs) var(--font-num);
@@ -1834,7 +1826,7 @@
   border: 1px solid var(--accent-line);
   border-radius: var(--r-lg);
   background: var(--surface-1);
-  box-shadow: var(--shadow-pop, 0 18px 42px rgba(0, 0, 0, 0.45));
+  box-shadow: var(--shadow-lift);
   text-align: center;
 }
 

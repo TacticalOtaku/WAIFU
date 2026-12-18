@@ -327,11 +327,31 @@ function summarizePartialSettingsFallback(settings, nextItems, nextIgnored, remo
   );
 
   const removedByNs = new Map();
+  const removedByState = new Map();
   for (const item of removedFromVisible) {
     const prev = removedByNs.get(item.namespace) ?? { count: 0, bytes: 0 };
     prev.count += 1;
     prev.bytes += Number(item.bytes) || 0;
     removedByNs.set(item.namespace, prev);
+
+    const stateKey = item.moduleState || (item.isOrphaned ? "orphaned" : item.isInactive ? "inactive" : "active");
+    const stPrev = removedByState.get(stateKey) ?? { count: 0, bytes: 0 };
+    stPrev.count += 1;
+    stPrev.bytes += Number(item.bytes) || 0;
+    removedByState.set(stateKey, stPrev);
+  }
+
+  let stateSummary = settings.stateSummary;
+  if (stateSummary && typeof stateSummary === "object" && removedByState.size) {
+    stateSummary = { ...stateSummary };
+    for (const [stateKey, rem] of removedByState.entries()) {
+      const cur = stateSummary[stateKey];
+      if (!cur) continue;
+      stateSummary[stateKey] = {
+        count: Math.max(0, (Number(cur.count) || 0) - rem.count),
+        bytes: Math.max(0, (Number(cur.bytes) || 0) - rem.bytes)
+      };
+    }
   }
 
   const byNamespace = (settings.byNamespace ?? [])
@@ -376,6 +396,7 @@ function summarizePartialSettingsFallback(settings, nextItems, nextIgnored, remo
     ignoredCount: sortedIgnored.length,
     ignoredItems: sortedIgnored,
     items: sortedItems,
+    ...(stateSummary ? { stateSummary } : {}),
     byNamespace
   };
 }

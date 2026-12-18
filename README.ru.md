@@ -10,7 +10,8 @@
 
 [![Release](https://img.shields.io/github/v/release/TacticalOtaku/WAIFU?style=flat-square&label=%D0%A0%D0%B5%D0%BB%D0%B8%D0%B7&color=b8860b)](https://github.com/TacticalOtaku/WAIFU/releases/latest)
 [![Release Workflow](https://img.shields.io/github/actions/workflow/status/TacticalOtaku/WAIFU/release.yml?style=flat-square&label=Release%20CI)](https://github.com/TacticalOtaku/WAIFU/actions/workflows/release.yml)
-[![Foundry VTT](https://img.shields.io/badge/Foundry_VTT-v14-ff6400?style=flat-square)](https://foundryvtt.com/)
+[![Foundry VTT](https://img.shields.io/badge/Foundry_VTT-14.371-ff6400?style=flat-square)](https://foundryvtt.com/)
+[![dnd5e](https://img.shields.io/badge/dnd5e-6.1.2-c83232?style=flat-square)](https://github.com/foundryvtt/dnd5e)
 [![Languages](https://img.shields.io/badge/Languages-EN_%7C_RU-2e7d32?style=flat-square)](lang/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-3b82f6?style=flat-square)](LICENSE)
 
@@ -28,7 +29,7 @@
 https://github.com/TacticalOtaku/WAIFU/releases/latest/download/module.json
 ```
 
-**Требования:** Foundry VTT 14, любая игровая система, без сторонних зависимостей.  
+**Требования:** Foundry VTT 14.371 (максимум 14), `dnd5e` 6.1.2, без сторонних зависимостей.  
 **Ручная установка:** скачайте `waifu-v<версия>.zip` со страницы [GitHub Releases](https://github.com/TacticalOtaku/WAIFU/releases/latest), распакуйте в `Data/modules/waifu` (чтобы `module.json` лежал в корне папки) и включите **WAIFU: World Audit & Integrity** в управлении модулями.
 
 ---
@@ -40,7 +41,7 @@ WAIFU проверяет мир Foundry VTT целиком и рассчитыв
 При первом открытии, пока сохранённого отчёта нет, WAIFU сам сканирует мир и записывает результат. При следующих входах сразу открывается этот снимок. После очистки настроек, флагов или ссылок отчёт обновляется локально на месте без повторного сканирования мира; свежую проверку всегда можно запустить вручную кнопкой в шапке.
 
 > [!NOTE]
-> Модуль рассчитан на Foundry VTT v14 (включая многоуровневые `Scene.levels`, `ApplicationV2` и блоки Loreframe в журналах) и полностью переведён на русский и английский. В оформлении используются те же шрифты и палитра, что в Bestiary Journal и Build-n-Action.
+> Модуль рассчитан на Foundry VTT 14.371 и `dnd5e` 6.1.2 (`Scene.levels`, `ActiveEffect` V2 `system.changes`, `ApplicationV2`, блоки и закладки Loreframe 0.4.x) и полностью переведён на русский и английский. В оформлении используются те же шрифты и палитра, что в Bestiary Journal и Build-n-Action.
 
 ---
 
@@ -74,7 +75,7 @@ WAIFU проверяет мир Foundry VTT целиком и рассчитыв
 | **Ссылки `@UUID` и якоря** | Доля целых ссылок и топ проблемных документов. Внутри: графики по типам (`JournalEntry`, блоки Loreframe, `Actor`, `Item`, `RollTable`, `Macro`, `Scene`), проверка `#якорей`, фильтры, подбор похожих замен, ручной выбор цели, синхронизация `{текста}`, замена, отвязка с сохранением текста и исключения (по одной ссылке и пачкой). |
 | **Хранилище БД и флаги** | Объём данных, которые можно безопасно убрать, и список модулей. Внутри: диаграмма размеров БД, сортируемые таблицы настроек мира и флагов документов с мультивыбором (`Shift+Click`) для массового удаления или скрытия без повторного сканирования мира, просмотр JSON, экспорт бэкапа и восстановление из JSON. |
 | **Студия отчёта и пороги** | Кнопки выгрузки (`.html`, `.md`, `.json`, запись журнала). Внутри: отложенный предпросмотр отчёта (Визуальный, Markdown, Журнал) с кэшированием по ревизии и встроенным редактором всех 15 порогов аудита. |
-| **Аудит актёров и предметов (JSON)** | Встроенная вкладка и отдельное окно (`WAIFU.openEntityAudit()`), по умолчанию пустое. Принимает `Actor`, `Item`, `Folder` (включая вложенные подпапки) и компендиумы `Actor`/`Item`: ищет и удаляет забытые флаги, `prototypeToken.flags`, `ActiveEffect.changes`, ссылки `@UUID` и пути `modules/<id>/` от удалённых или отключённых модулей без полного аудита мира. |
+| **Аудит актёров и предметов (JSON)** | Встроенная вкладка и отдельное окно (`WAIFU.openEntityAudit()`), по умолчанию пустое. Принимает `Actor`, `Item`, `Folder` (включая вложенные подпапки) и компендиумы `Actor`/`Item`: ищет и удаляет забытые флаги, `prototypeToken.flags`, `ActiveEffect` V2 `system.changes`, ссылки `@UUID` и пути `modules/<id>/` от удалённых или отключённых модулей без полного аудита мира. |
 
 ### Сохранение отчёта и экран статуса
 
@@ -90,15 +91,15 @@ WAIFU проверяет мир Foundry VTT целиком и рассчитыв
 
 ## Диагностика и автофикс
 
-### 1. Тяжёлые сцены и медиа (готово к `v14` Multi-Level)
+### 1. Тяжёлые сцены и медиа (`v14.371` Multi-Level)
 
-Проверяет уровни `Scene.levels` (фоны и передние планы), общую графику сцены, тайлы (`Tile`), стены (`Wall`), источники света (`AmbientLight`), свет и видео на токенах (`Token`), видео на рисунках (`Drawing`) и погоду.
+Проверяет уровни `Scene.levels` (`background`, `foreground` и `fog.src` только для чтения), `Scene.thumb`, тайлы (`Tile`), стены (`Wall`), источники света (`AmbientLight`), свет и видео на токенах (`Token`), видео на рисунках (`Drawing`) и погоду.
 
 - **Что находит:**
   - Текстуры шире или выше `4096 px` либо тяжелее `18 MP`
   - Несжатые или старые растровые форматы (`PNG`, `JPG`, `JPEG`, `BMP`, `TGA`, `TIFF`, `GIF`) вместо `WebP`
   - Сцены с превышением лимита стен (`> 300`), света (`> 40`) или анимаций (`> 15`)
-  - Стены нулевой длины и точные дубликаты сегментов (с проверкой типа двери, ограничений, высоты и уровней v14)
+  - Стены нулевой длины и точные дубликаты сегментов (учитывая `dir` с разворотом для перевёрнутых отрезков, тип/состояние/звук двери, `threshold`, ограничения и уровни v14 `levels`)
 - **Автоисправления:**
   - **Конвертация в WebP в браузере:** пережимает растр через `OffscreenCanvas` или `<canvas>` и загружает через `FilePicker` Foundry, не удаляя исходные файлы с диска.
   - **Защита системных папок:** файлы внутри `modules/`, `systems/`, `icons/` и `ui/` на месте не перезаписываются; готовые `.webp` сохраняются в `worlds/<worldId>/waifu-optimized/`, а ссылки в сценах, уровнях и тайлах обновляются автоматически.
@@ -106,9 +107,9 @@ WAIFU проверяет мир Foundry VTT целиком и рассчитыв
 
 ### 2. Сканер битых ссылок `@UUID`
 
-Обходит `JournalEntry` и `JournalEntryPage` (`text.content`, `text.markdown`, `system`, `flags`, в том числе HTML-блоки `data-loreframe-template` и ключи флагов с точками), а также `Actor`, вложенные `Item` и `ActiveEffect`.
+Обходит `JournalEntry` и `JournalEntryPage` (`text.content`, `text.markdown`, `system`, `flags`, включая HTML-блоки `data-loreframe-template` / `data-loreframe-pin-uuid` и ключи флагов с точками), `Actor`, мировые `Item`, вложенные `Item` и `ActiveEffect` (включая `system.origin` и `item.effects`), `RollTable`, `Macro`, заметки и регионы `Scene`, а также закладки `loreframe.bookmarks` (только для чтения при активном Loreframe). Также проверяет доступность `Scene.thumb` и `JournalEntryPage.src` (`image`, `pdf`, `video`).
 
-- **Что проверяет:** обогатители `@UUID[...]{...}`, ссылки `<a data-uuid="...">`, заголовки `#якорей`, относительные пути `.SubDoc.id` и прямые UUID внутри связных полей в `flags` и `system`.
+- **Что проверяет:** обогатители `@UUID[...]{...}`, ссылки `<a data-uuid="...">`, заголовки `#якорей`, относительные пути `.SubDoc.id`, прямые UUID внутри связных полей в `flags` и `system`, а также помечает устаревшие 4-частные ссылки v10 `Compendium.<scope>.<pack>.<id>` предупреждением `legacy-format`.
 - **Автоисправление:** подбирает замены по документам мира и загруженным компендиумам с учётом типа `Document` и сходства биграмм Дайса. Поддерживает замену в один клик, пакетное применение `100%` совпадений и удаление ссылки с сохранением текста.
 
 ### 3. Настройки мира и осиротевшие флаги
@@ -133,7 +134,7 @@ WAIFU проверяет мир Foundry VTT целиком и рассчитыв
 - **Визуальный HTML (`.html`):** автономный файл с восемью встроенными графиками SVG, переключателем тем Ночь и Пергамент и правилами `@media print` для печати в PDF.
 - **Отчёт Markdown (`.md`):** таблицы штрафов, текстовые полосы распределений, статистика сцен (`Мин / Средн. / Медиана / P95 / Макс`), список тяжёлых модулей и таблицы находок.
 - **Запись журнала Foundry:** создаёт `JournalEntry` в мире с семантическими HTML-таблицами для ProseMirror.
-- **Отчёт JSON (`.json`):** структурированная выгрузка (`schemaVersion: 2`) с блоками `summary`, `statistics` и полными списками проблем.
+- **Отчёт JSON (`.json`):** структурированная выгрузка (`schemaVersion: 3`) с блоками `summary`, `statistics` и полными списками проблем.
 
 <details>
 <summary><strong>Формула индекса целостности мира (от 0 до 100%)</strong></summary>

@@ -398,3 +398,99 @@ test("editing one UUID preserves other occurrences, custom labels and changed fi
   const links = ["Actor.other"];
   assert.equal(applyPatchAtPath(links, [0], { syntax: "bare-uuid", rawUuid: "Actor.old" }, { mode: "unlink" }), links);
 });
+
+test("legacy v10 compendium UUIDs warn, Loreframe bookmarks stay read-only, and effects/pin-uuid/non-Loreframe flags classify accurately", async () => {
+  const legacy = parseFoundryUuid("Compendium.some-mod.actors.abc12345");
+  assert.equal(legacy.validSyntax, false);
+  assert.equal(legacy.legacyFormat, true);
+
+  const worldDocs = {
+    journals: [
+      {
+        id: "j1",
+        uuid: "JournalEntry.j1",
+        name: "Codex",
+        flags: { "other-mod": { ref: "Actor.flagMissing1" } },
+        pages: [
+          {
+            id: "p1",
+            uuid: "JournalEntry.j1.JournalEntryPage.p1",
+            name: "Pins",
+            text: {
+              content: '<div data-loreframe-pin-uuid="Actor.pinOuter">@UUID[Actor.pinMissing1]{Pin}</div> @UUID[Compendium.some-mod.actors.abc12345]{Old}',
+              markdown: ""
+            },
+            system: {},
+            flags: {}
+          }
+        ]
+      }
+    ],
+    actors: [
+      {
+        id: "a1",
+        uuid: "Actor.a1",
+        name: "Hero",
+        system: {},
+        flags: {},
+        items: [
+          {
+            id: "i1",
+            uuid: "Actor.a1.Item.i1",
+            name: "Ring",
+            system: {},
+            flags: {},
+            effects: [
+              { id: "ie1", uuid: "Actor.a1.Item.i1.ActiveEffect.ie1", name: "Ward", system: { origin: "Item.missingItem1" }, flags: {} }
+            ]
+          }
+        ],
+        effects: [
+          { id: "ae1", uuid: "Actor.a1.ActiveEffect.ae1", name: "Curse", system: { origin: "Actor.missingCaster1" }, flags: {} }
+        ]
+      }
+    ],
+    items: [
+      {
+        id: "wi1",
+        uuid: "Item.wi1",
+        name: "Amulet",
+        system: {},
+        flags: {},
+        effects: [
+          { id: "we1", uuid: "Item.wi1.ActiveEffect.we1", name: "Spark", system: { origin: "Item.missingSource1" }, flags: {} }
+        ]
+      }
+    ],
+    bookmarks: [
+      { uuid: "Actor.bmMissing1", docType: "Actor", label: "Pinned Bob", fieldPath: "entries[0].uuid" }
+    ]
+  };
+
+  const report = await auditUuidReferences(worldDocs, {
+    catalog: [{ uuid: "Actor.bobNew", name: "Pinned Bob", docType: "Actor", sourceLabel: "World" }],
+    hasPack: () => true,
+    resolveUuid: async () => false
+  });
+
+  const legacyRow = report.items.find((i) => i.rawUuid === "Compendium.some-mod.actors.abc12345");
+  assert.equal(legacyRow.reason, "legacy-format");
+  assert.equal(legacyRow.severity, "warning");
+
+  const bmRow = report.items.find((i) => i.rawUuid === "Actor.bmMissing1");
+  assert.equal(bmRow.syntax, "loreframe-bookmark");
+  assert.equal(bmRow.readOnly, true);
+  assert.equal(report.exactMatchCount, 0);
+  assert.equal(report.autoMatchCount, 0);
+
+  const pinRow = report.items.find((i) => i.rawUuid === "Actor.pinMissing1");
+  assert.equal(pinRow.isLoreframe, true);
+  assert.equal(pinRow.sourceCategory, "loreframe");
+
+  const nonLfFlag = report.items.find((i) => i.rawUuid === "Actor.flagMissing1");
+  assert.equal(nonLfFlag.sourceCategory, "journal");
+
+  assert.ok(report.items.some((i) => i.rawUuid === "Item.missingItem1"));
+  assert.ok(report.items.some((i) => i.rawUuid === "Actor.missingCaster1"));
+  assert.ok(report.items.some((i) => i.rawUuid === "Item.missingSource1"));
+});

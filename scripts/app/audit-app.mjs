@@ -1,5 +1,4 @@
-import { ACCENT_OPTIONS, MODULE_ID, SEVERITY_ORDER, THEME_OPTIONS } from "../constants.mjs";
-import { buildReportCharts, renderCompactBarHtml } from "../core/charts.mjs";
+import { ACCENT_OPTIONS, MODULE_ID, THEME_OPTIONS } from "../constants.mjs";
 import {
   compareAuditReports,
   formatReportHtml,
@@ -10,106 +9,59 @@ import {
 } from "../core/report.mjs";
 import {
   reconcileChatPruned,
-  reconcileCleanedTokens,
-  reconcileCleanedWalls,
   reconcileCombatsCleaned,
-  reconcileConvertedAssets,
-  reconcileDeletedFlagGroups,
-  reconcileDeletedFlagTarget,
-  reconcileDeletedSettings,
-  reconcileDisabledLightAnims,
   reconcileFlagIgnore,
-  reconcileResolvedUuids,
   reconcileSceneIgnore,
   reconcileSettingIgnore,
   reconcileUuidIgnore
 } from "../core/report-sync.mjs";
-import { buildReportStatistics } from "../core/statistics.mjs";
 import { escapeHtml, formatBytes } from "../core/utils.mjs";
-import { searchUuidCatalog } from "../core/uuid-audit.mjs";
 import {
   archiveAndPruneChatMessages,
-  batchPatchUuidOccurrences,
-  cleanupRedundantWalls,
   cleanupStaleCombats,
-  convertSceneAssetsToWebp,
-  deleteFlagGroup,
-  deleteSingleDocumentFlag,
-  deleteWorldSettingsBatch,
-  disableLightAnimations,
   downloadStorageBackup,
-  focusSceneOnCanvas,
-  parseBackupPayload,
-  removeOrphanedTokens,
-  restoreBackupPayload,
-  snapshotWallsForBackup
+  focusSceneOnCanvas
 } from "../foundry/auto-fixer.mjs";
 import {
   buildCandidateCatalog,
-  readIgnoreRules,
   readLastAuditReport,
-  readThresholdSettings,
   runWorldAudit,
   saveLastAuditReport,
   setIgnoreRules,
   toggleIgnoreRule
 } from "../foundry/world-audit-runner.mjs";
+import {
+  runAutofixQueue,
+  runCleanupAllOrphans,
+  runFlagGroupsDeletion,
+  runRestoreBackup,
+  runScenesDisableLightAnims,
+  runScenesOrphanTokenCleanup,
+  runScenesWallCleanup,
+  runSettingsDeletion,
+  runUuidBatchPatch,
+  runWebpConversion
+} from "./audit-actions.mjs";
+import {
+  archiveChatDialog,
+  inspectFlagGroupDialog,
+  inspectSettingDialog,
+  manageIgnoreRulesDialog,
+  openManualUuidPickerDialog,
+  openModuleSettingsDialog
+} from "./audit-dialogs.mjs";
+import {
+  buildAuditViewContext,
+  canReplace,
+  canUnlink,
+  isUnmatchedLink,
+  readThresholdEdits
+} from "./audit-view-model.mjs";
 import { WaifuBaseApp, yieldToUi } from "./base-app.mjs";
 import { WaifuEntityAuditApp } from "./entity-audit-app.mjs";
 import { EntityAuditController } from "./entity-audit-controller.mjs";
 
 const TEXT_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-
-function formatScanTimestamp(isoString, lang) {
-  if (!isoString) return "";
-  const date = new Date(isoString);
-  if (Number.isNaN(date.getTime())) return String(isoString);
-  const now = new Date();
-  const sameDay =
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate();
-  return sameDay
-    ? date.toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit", second: "2-digit" })
-    : date.toLocaleString(lang, {
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit"
-      });
-}
-
-// A macro call can be redirected, but has no visible link text to keep.
-const canUnlink = (item) => item.syntax !== "from-uuid";
-const isUnmatchedLink = (item) => !item.bestCandidate && canUnlink(item);
-
-const THRESHOLD_UNITS = {
-  maxAssetBytes: ["maxAssetMb", 1024 * 1024],
-  maxSettingBytes: ["maxSettingKb", 1024],
-  maxFlagBytes: ["maxFlagKb", 1024]
-};
-
-// Both editors use the same setting names and unit conversions. Only persist
-// actual edits so a rounded display value cannot overwrite an exact byte limit.
-function readThresholdEdits(getField) {
-  const values = {};
-  for (const [key, current] of Object.entries(readThresholdSettings())) {
-    const [name, scale] = THRESHOLD_UNITS[key] ?? [key, 1];
-    const field = getField(name);
-    if (!field) continue;
-    if (typeof current === "boolean") {
-      if (field.checked !== field.defaultChecked && field.checked !== current) values[key] = field.checked;
-      continue;
-    }
-    if (field.value === field.defaultValue && !field.validity.badInput) continue;
-    if (!field.reportValidity()) return null;
-    if (!field.value) continue;
-    const value = field.valueAsNumber * scale;
-    if (Number.isFinite(value) && value !== current) values[key] = value;
-  }
-  return values;
-}
 
 /**
  * Foundry v14 ApplicationV2 diagnostic report workspace for world auditing and safe auto-fixes.
@@ -127,6 +79,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
     this._reportMode = "visual";
     this._reportRevision = 0;
     this._previewCache = new Map();
+    this._catalogCache = null;
     this._previewRenderSeq = 0;
     this._tabSeq = 0;
     this._updateUuidLabel = false;
@@ -287,637 +240,8 @@ export class WaifuAuditApp extends WaifuBaseApp {
   }
 
   async _prepareContext(options) {
-    const context = await super._prepareContext(options);
-    const report = this._report;
-    const { theme, accent } = this._getAppearance();
-    const thresholds = report?.thresholds ?? readThresholdSettings();
-    const lang = this._getLang();
-
-    const emptyScenes = {
-      totalScenes: 0,
-      heavyScenesCount: 0,
-      criticalCount: 0,
-      warningCount: 0,
-      pngAssetsCount: 0,
-      unoptimizedAssetsCount: 0,
-      oversizedAssetsCount: 0,
-      redundantWallsTotal: 0,
-      items: [],
-      convertibleAssets: []
-    };
-    const emptyUuids = {
-      totalScanned: 0,
-      brokenCount: 0,
-      journalCount: 0,
-      loreframeCount: 0,
-      actorCount: 0,
-      exactMatchCount: 0,
-      withCandidateCount: 0,
-      items: []
-    };
-    const emptySettings = {
-      totalSettingsCount: 0,
-      totalBytes: 0,
-      formattedTotalSize: "0 B",
-      flaggedCount: 0,
-      bloatedCount: 0,
-      orphanedCount: 0,
-      orphanedBytes: 0,
-      items: [],
-      byNamespace: []
-    };
-    const emptyFlags = {
-      totalFlaggedEntries: 0,
-      groupsCount: 0,
-      orphanedEntriesCount: 0,
-      orphanedNamespacesCount: 0,
-      orphanedBytes: 0,
-      formattedOrphanedSize: "0 B",
-      groups: [],
-      items: []
-    };
-    const emptySummary = {
-      healthScore: 100,
-      healthState: "healthy",
-      totalIssues: 0,
-      criticalCount: 0,
-      warningCount: 0,
-      infoCount: 0,
-      totalFixable: 0,
-      recommendations: []
-    };
-
-    const scenes = report?.scenes ?? emptyScenes;
-    const uuids = report?.uuids ?? emptyUuids;
-    const settings = report?.settings ?? emptySettings;
-    const flags = report?.flags ?? emptyFlags;
-    const extras = report?.extras ?? {
-      chatMessagesCount: 0,
-      chatBytes: 0,
-      formattedChatBytes: "0 B",
-      maxChatMessages: thresholds.maxChatMessages ?? 1000,
-      chatBloated: false,
-      combatsCount: 0,
-      staleCombatsCount: 0,
-      staleCombats: [],
-      brokenMediaCount: 0,
-      brokenMedia: [],
-      unusedOptimizedCount: 0,
-      unusedOptimizedFiles: []
-    };
-    const summaryRaw = report?.summary ?? emptySummary;
-    const summary = {
-      ...summaryRaw,
-      healthStateBadge: summaryRaw.healthState === "healthy" ? "ok" : summaryRaw.healthState
-    };
-
-    const effectiveReport = report ?? {
-      meta: {},
-      thresholds,
-      summary,
-      scenes,
-      uuids,
-      settings,
-      flags,
-      extras
-    };
-    const stats = report?.statistics ?? buildReportStatistics(effectiveReport);
-    const main = !options?.parts || options.parts.includes("main");
-    const view = main ? this._activeTab : null;
-    const editorSettings = view === "report" ? readThresholdSettings() : null;
-    if (main && (this._charts?.report !== report || this._charts?.lang !== lang)) {
-      this._charts = { report, lang, value: buildReportCharts(effectiveReport, stats, lang) };
-    }
-    const charts = this._charts?.value ?? {};
-
-    const activeModules = [...(game.modules ?? [])].filter((m) => m.active).length;
-    const installedModules = game.modules?.size ?? 0;
-
-    const entityAudit = view === "entities" ? this._entityAudit.prepareContext() : {
-      hasTargets: this._entityAudit.hasTargets,
-      targetsCount: this._entityAudit.report?.targetsCount ?? 0,
-      findingsCount: this._entityAudit.report?.findingsCount ?? 0,
-      formattedTotalSize: this._entityAudit.report?.formattedTotalSize ?? "0 B"
-    };
-    const storageIssuesTotal = settings.flaggedCount + flags.groupsCount;
-    const drillPills = [
-      { id: "hub", icon: "grip", label: "Hub" },
-      { id: "health", icon: "heart-pulse", label: "Health" },
-      { id: "autofix", icon: "wand-magic-sparkles", label: "Autofix", count: summary.totalFixable },
-      { id: "scenes", icon: "layer-group", label: "Scenes", count: scenes.heavyScenesCount },
-      { id: "uuids", icon: "link", label: "Uuids", count: uuids.brokenCount },
-      { id: "storage", icon: "database", label: "Storage", count: storageIssuesTotal },
-      { id: "entities", icon: "boxes-stacked", label: "Entities", count: entityAudit.findingsCount },
-      { id: "report", icon: "file-lines", label: "Report" }
-    ].map(({ id, icon, label, count }) => ({
-      id, icon, count,
-      active: id === this._activeTab,
-      template: `modules/${MODULE_ID}/templates/partials/view-${id}.hbs`,
-      shortLabel: this._t(`WAIFU.Domains.${label}Short`)
-    }));
-
-    const formatAssetSlotLabel = (asset) =>
-      asset.slotType === "tile"
-        ? "Tile"
-        : asset.levelName
-          ? `${asset.levelName}`
-          : asset.slotType === "scene-foreground"
-            ? "FG"
-            : "BG";
-
-    const mapSceneRow = (scene) => {
-      const tags = scene.isIgnored ? ["ignored"] : ["all"];
-      if (!scene.isIgnored) {
-        if (scene.hasIssues) tags.push("heavy");
-        if (scene.flags?.hasUnoptimizedRaster) tags.push("png");
-        if (scene.flags?.excessiveWalls || scene.flags?.excessiveLights || scene.flags?.excessiveAnimations) {
-          tags.push("geometry");
-        }
-        if (scene.flags?.hasMissingAsset || scene.flags?.hasHeavyBytes) {
-          tags.push("missing");
-        }
-      }
-
-      const issueAssets = (scene.assets ?? [])
-        .filter((asset) => asset.isUnoptimizedRaster || asset.isOversized || asset.isMissing || asset.isHeavyBytes)
-        .map((asset) => ({
-          ...asset,
-          slotLabel: formatAssetSlotLabel(asset)
-        }));
-
-      const assetPaths = (scene.assets ?? []).map((a) => a.src).join(" ");
-      return {
-        ...scene,
-        selected: this._selection.scenes.has(scene.id),
-        severityRank: SEVERITY_ORDER[scene.severity] ?? 0,
-        severityLabel: this._t(`WAIFU.Severity.${scene.severity}`),
-        issueAssets,
-        issueAssetsPrimary: issueAssets.slice(0, 3),
-        issueAssetsExtra: issueAssets.slice(3),
-        hasExcessiveAnimsWithLights:
-          scene.flags?.excessiveAnimations && scene.animatedLightIds?.length > 0,
-        filterTags: tags.join(" "),
-        searchText: `${scene.name} ${assetPaths}`.toLowerCase()
-      };
-    };
-    const sceneRows = view !== "scenes" ? [] : [
-      ...(scenes.items ?? []).map(mapSceneRow),
-      ...(scenes.ignoredItems ?? []).map(mapSceneRow)
-    ];
-
-    const mapUuidRow = (item) => {
-      const tags = item.isIgnored ? ["ignored"] : ["all", item.sourceCategory];
-      if (!item.isIgnored && item.bestCandidate) tags.push("matched");
-      const sourceType = item.sourceDocType || item.rootDocType;
-      const sourceKey = `DOCUMENT.${sourceType}`;
-      const sourceLabel = this._t(sourceKey);
-      const sourceTitle =
-        item.rootDocName === item.targetDocName
-          ? item.rootDocName
-          : `${item.rootDocName} › ${item.targetDocName}`;
-      return {
-        ...item,
-        selected: this._selection.uuids.has(item.id),
-        canUnlink: canUnlink(item),
-        sourceTitle,
-        sourceBadge: item.loreframeTemplate
-          ? `Loreframe: ${item.loreframeTemplate}`
-          : item.isLoreframe
-            ? this._t("WAIFU.Uuids.FilterLoreframe")
-            : sourceLabel === sourceKey ? sourceType : sourceLabel,
-        reasonLabel: this._t(`WAIFU.Uuids.Reason.${item.reason}`),
-        candidates: (item.candidates ?? []).map((cand) => ({
-          ...cand,
-          sourceLabel: this.#candidateSource(cand),
-          percent: Math.round(cand.score * 100)
-        })),
-        filterTags: tags.join(" "),
-        searchText: `${sourceTitle} ${item.fieldPath} ${item.rawUuid} ${item.label}`.toLowerCase()
-      };
-    };
-    const uuidRows = view !== "uuids" ? [] : [
-      ...(uuids.items ?? []).map(mapUuidRow),
-      ...(uuids.ignoredItems ?? []).map(mapUuidRow)
-    ];
-
-    const mapSettingRow = (item) => ({
-      ...item,
-      selected: this._selection.settings.has(item.key),
-      filterTags: item.isIgnored ? "ignored" : `all ${item.status} ${item.isBloated ? "bloated" : ""}`,
-      statusLabel: this._t(`WAIFU.Storage.Status.${item.status}`),
-      searchText: `${item.namespace} ${item.settingKey} ${item.status}`.toLowerCase()
-    });
-    const settingRows = view !== "storage" ? [] : [
-      ...(settings.items ?? []).map(mapSettingRow),
-      ...(settings.ignoredItems ?? []).map(mapSettingRow)
-    ];
-
-    const mapFlagGroupRow = (group) => ({
-      ...group,
-      selected: this._selection.flags.has(group.id),
-      filterTags: group.isIgnored ? "ignored" : `all ${group.status} ${group.isBloated ? "bloated" : ""}`,
-      docTypesLabel: group.docTypes.join(", "),
-      statusLabel: this._t(`WAIFU.Storage.Status.${group.status}`),
-      searchText: `${group.namespace} ${group.docTypes.join(" ")} ${group.status}`.toLowerCase()
-    });
-    const flagGroupRows = view !== "storage" ? [] : [
-      ...(flags.groups ?? []).map(mapFlagGroupRow),
-      ...(flags.ignoredGroups ?? []).map(mapFlagGroupRow)
-    ];
-
-    const recommendations = summary.recommendations.map((rec) => {
-      if (rec.id === "convert-scene-webp") {
-        return {
-          ...rec,
-          label: this._t("WAIFU.Overview.ApplySceneWebp", { count: rec.count }),
-          detail: `PNG · ${rec.pngCount} / ${rec.count}`
-        };
-      }
-      if (rec.id === "dedupe-walls") {
-        return {
-          ...rec,
-          label: this._t("WAIFU.Overview.ApplyWallCleanup", { count: rec.count }),
-          detail: this._t("WAIFU.Hub.Duplicate")
-        };
-      }
-      if (rec.id === "dedupe-near-walls") {
-        return {
-          ...rec,
-          label: this._t("WAIFU.Overview.ApplyNearWallCleanup", { count: rec.count }),
-          detail: this._t("WAIFU.Hub.TooClose", { px: thresholds.nearDuplicateWallTolerance ?? 2 })
-        };
-      }
-      if (rec.id === "cleanup-orphaned-tokens") {
-        return {
-          ...rec,
-          label: this._t("WAIFU.Overview.ApplyOrphanTokenCleanup", { count: rec.count }),
-          detail: this._t("WAIFU.Hub.MissingActor")
-        };
-      }
-      if (rec.id === "apply-exact-uuids") {
-        return {
-          ...rec,
-          label: this._t("WAIFU.Overview.ApplyUuidExact", { count: rec.count }),
-          detail: this._t("WAIFU.Hub.Confidence", { percent: Math.round((thresholds.uuidMinAutoConfidence ?? 1) * 100) })
-        };
-      }
-      if (rec.id === "prune-chat-log") {
-        return {
-          ...rec,
-          label: this._t("WAIFU.Extras.ChatTitle"),
-          detail: this._t("WAIFU.Hub.Messages", { count: rec.count, size: extras.formattedChatBytes })
-        };
-      }
-      if (rec.id === "cleanup-stale-combats") {
-        return {
-          ...rec,
-          label: this._t("WAIFU.Extras.StaleCombatsTitle"),
-          detail: this._t("WAIFU.Hub.Combats", { count: rec.count })
-        };
-      }
-      return {
-        ...rec,
-        label: this._t("WAIFU.Overview.ApplyOrphanCleanup", { count: rec.count }),
-        detail: this._t("WAIFU.Hub.StorageDetails", { settings: rec.settingsCount, flags: rec.flagsCount, size: stats.storageStats.formattedReclaimableTotal })
-      };
-    });
-
-    const d = stats.sceneStats.distributions;
-    const sceneDistributionRows = [
-      { label: this._t("WAIFU.Stats.MetricRes"), ...d.megapixels },
-      { label: this._t("WAIFU.Stats.MetricWalls"), ...d.walls },
-      { label: this._t("WAIFU.Stats.MetricLights"), ...d.lights },
-      { label: this._t("WAIFU.Stats.MetricAnims"), ...d.animations }
-    ];
-
-    const shouldRenderPreview = Boolean(report && view === "report" && !options?.deferPreview);
-    const preview = shouldRenderPreview
-      ? this.#buildReportPreviewPayload(report, this._reportMode, lang)
-      : { visualReportHtml: "", markdownPreview: "", journalPreviewHtml: "", hasReportPreview: false };
-
-    const rawComparison = this._customComparison ?? report?.comparison ?? null;
-    const formatSigned = (n) => (n > 0 ? `+${n}` : String(n));
-    const comparison = rawComparison
-      ? {
-          ...rawComparison,
-          isHealthUp: rawComparison.healthDelta > 0,
-          isHealthDown: rawComparison.healthDelta < 0,
-          healthDeltaLabel: `${formatSigned(rawComparison.healthDelta)}%`,
-          issuesDeltaLabel: formatSigned(rawComparison.issuesDelta ?? 0),
-          uuidsDeltaLabel: formatSigned(rawComparison.brokenUuidsDelta ?? 0),
-          reclaimableDelta: rawComparison.formattedReclaimableDelta ?? "0 B"
-        }
-      : null;
-
-    const ignoreRules = readIgnoreRules();
-    const totalIgnoredCount =
-      ignoreRules.scenes.length +
-      ignoreRules.settings.length +
-      ignoreRules.flags.length +
-      ignoreRules.uuids.length;
-
-    const uuidsAutoCount = uuids.autoMatchCount ?? uuids.exactMatchCount ?? 0;
-    const uuidsUnmatchedCount = view === "uuids" ? (uuids.items ?? []).filter(isUnmatchedLink).length : 0;
-
-    const storageIgnoredCount =
-      (settings.ignoredCount ?? 0) + (flags.ignoredGroupsCount ?? 0);
-
-    // Synchronize interactive Dry-Run Autofix Queue when a new audit report arrives
-    const safeRecs = recommendations.filter((rec) =>
-      ["convert-scene-webp", "dedupe-walls", "dedupe-near-walls", "cleanup-orphaned-tokens", "apply-exact-uuids", "cleanup-orphaned-storage"].includes(rec.id)
-    );
-    const stamp = report?.generatedAt ?? "__empty__";
-    if (this._autofixQueueStamp !== stamp) {
-      this._autofixQueueStamp = stamp;
-      this._autofixChecked = new Set(
-        safeRecs.filter((rec) => rec.id !== "dedupe-near-walls").map((rec) => rec.id)
-      );
-    }
-    for (const id of this._autofixChecked) {
-      if (!safeRecs.some((rec) => rec.id === id)) this._autofixChecked.delete(id);
-    }
-    const tabShortMap = {
-      scenes: this._t("WAIFU.Domains.ScenesShort"),
-      uuids: this._t("WAIFU.Domains.UuidsShort"),
-      storage: this._t("WAIFU.Domains.StorageShort")
-    };
-    const autofixQueue = safeRecs.map((rec) => ({
-      ...rec,
-      tabLabel: tabShortMap[rec.tab] ?? rec.tab,
-      checked: this._autofixChecked.has(rec.id)
-    }));
-    const autofixSelectedCount = autofixQueue.filter((item) => item.checked).length;
-
-    const shortActionLabel = (recId) => {
-      if (recId === "convert-scene-webp") return this._t("WAIFU.Scenes.BtnConvertWebp");
-      if (recId === "dedupe-walls" || recId === "dedupe-near-walls") return this._t("WAIFU.Scenes.BtnDedupeWalls");
-      if (recId === "apply-exact-uuids") return this._t("WAIFU.Uuids.BtnApply");
-      if (recId === "cleanup-orphaned-storage") return this._t("WAIFU.Hub.W5Action");
-      return this._t("WAIFU.Autofix.BtnCleanShort");
-    };
-    const hubAutofixPreview = safeRecs.slice(0, 3).map((rec) => ({
-      ...rec,
-      btnText: shortActionLabel(rec.id)
-    }));
-
-    const hubTopScenes = view !== "hub" ? [] : (scenes.items ?? []).slice(0, 2).filter((sc) => sc.hasIssues).map((sc) => {
-      const hasRes = sc.maxResolution?.megapixels > 0;
-      const metric = hasRes
-        ? `${sc.maxResolution.megapixels} MP${sc.pngCount ? " • PNG" : ""}${sc.totalKnownAssetBytes ? ` • ${sc.formattedTotalAssetBytes}` : ""}`
-        : sc.redundantWallIds?.length
-          ? this._t("WAIFU.Scenes.WallsTag", { count: sc.wallsCount, dup: sc.redundantWallIds.length })
-          : `${sc.wallsCount} ${this._t("WAIFU.Stats.WallsCountShort")}`;
-      return {
-        id: sc.id,
-        title: sc.levelsCount > 1 ? `${sc.name} (${sc.levelsCount} ${this._t("WAIFU.Stats.LevelsShort")})` : sc.name,
-        metric,
-        tone: sc.severity === "critical" ? "critical" : sc.severity === "warning" ? "warning" : "ok"
-      };
-    });
-
-    const hubTopUuidDocs = view !== "hub" ? [] : stats.uuidStats.topOffendingDocs.slice(0, 2).map((d) => ({
-      title: d.rootDocName,
-      metric:
-        d.exactCount > 0
-          ? this._t("WAIFU.Hub.LinkMatches", { count: d.count, exact: d.exactCount })
-          : `${d.count} ${this._t("WAIFU.Hub.BrokenWord")}`,
-      tone: d.criticalCount > 0 ? "critical" : "info"
-    }));
-
-    const hubTopNamespaces = view !== "hub" ? [] : stats.storageStats.topNamespaces.slice(0, 2).map((ns) => {
-      const stateKey = ["orphaned", "inactive", "core"].includes(ns.moduleState) ? ns.moduleState : "ok";
-      return {
-        title: `${ns.namespace} (${this._t(`WAIFU.Storage.Status.${stateKey}`)})`,
-        metric: ns.formattedSize,
-        tone: ns.moduleState === "orphaned" ? "critical" : ns.moduleState === "inactive" ? "warning" : "info"
-      };
-    });
-
-    const penToneMap = {
-      scenes: { label: this._t("WAIFU.Domains.ScenesShort"), tone: "critical", colorCss: "var(--hp)", cap: 100 },
-      media: { label: this._t("WAIFU.Charts.TextureFormats"), tone: "warning", colorCss: "var(--warn)", cap: 25 },
-      uuids: { label: this._t("WAIFU.Domains.UuidsShort"), tone: "arcane", colorCss: "var(--arcane)", cap: 35 },
-      settings: { label: this._t("WAIFU.Hub.Settings"), tone: "info", colorCss: "var(--temp)", cap: 18 },
-      brokenMedia: { label: this._t("WAIFU.Extras.Broken404Short"), tone: "critical", colorCss: "var(--hp)", cap: 12 },
-      chat: { label: this._t("WAIFU.Extras.ChatShort"), tone: "warning", colorCss: "var(--warn)", cap: 6 },
-      flags: { label: this._t("WAIFU.Storage.FlagsShort"), tone: "warning", colorCss: "var(--warn)", cap: 20 }
-    };
-    const penaltyRows = stats.scoreBreakdown.categories.map((cat) => {
-      const cfg = penToneMap[cat.id] ?? { label: cat.id, tone: "warning", colorCss: "var(--warn)", cap: 25 };
-      const widthPct = cat.penalty > 0 ? Math.min(100, Math.max(8, Math.round((cat.penalty / cfg.cap) * 100))) : 0;
-      return {
-        label: cfg.label,
-        tone: cat.penalty > 0 ? cfg.tone : "ok",
-        colorCss: cfg.colorCss,
-        widthPct,
-        valueLabel: cat.penalty > 0 ? `-${cat.penalty} ${this._t("WAIFU.Hub.PtsUnit")}` : `0 ${this._t("WAIFU.Hub.PtsUnit")} (${this._t("WAIFU.Severity.ok")})`
-      };
-    });
-
-    const domainLabelMap = {
-      scenes: this._t("WAIFU.Domains.ScenesShort"),
-      assets: this._t("WAIFU.Stats.TexturesShort"),
-      uuids: this._t("WAIFU.Domains.UuidsShort"),
-      settings: this._t("WAIFU.Hub.Settings"),
-      flags: this._t("WAIFU.Storage.FlagsShort")
-    };
-    const domainMatrixRows = stats.domainMatrix.map((row) => ({
-      ...row,
-      label: domainLabelMap[row.id] ?? row.id
-    }));
-
-    const overviewCards = view !== "hub" ? [] : [
-      {
-        id: "scenes", title: this._t("WAIFU.Hub.W3Title"),
-        value: scenes.heavyScenesCount,
-        caption: this._t("WAIFU.Hub.SceneCount", { total: scenes.totalScenes }),
-        bar: renderCompactBarHtml([
-          { label: this._t("WAIFU.Severity.ok"), value: stats.sceneStats.healthyScenes, tone: "ok" },
-          { label: this._t("WAIFU.Severity.warning"), value: scenes.warningCount, tone: "warning" },
-          { label: this._t("WAIFU.Severity.critical"), value: scenes.criticalCount, tone: "critical" }
-        ], { ariaLabel: this._t("WAIFU.Hub.W3Title") }),
-        rows: hubTopScenes, empty: this._t("WAIFU.Hub.NoScenes"),
-        detail: stats.sceneStats.assetFormats.rasterAssetsCount
-          ? `${stats.sceneStats.assetFormats.webpRasterPercent}% WebP · ${scenes.pngAssetsCount} PNG`
-          : `${stats.sceneStats.geometryTotals.totalWalls} ${this._t("WAIFU.Stats.WallsCountShort")}`,
-        action: "batchConvertWebp", count: scenes.unoptimizedAssetsCount,
-        actionLabel: this._t("WAIFU.Hub.W3Action")
-      },
-      {
-        id: "uuids", title: this._t("WAIFU.Hub.W4Title"),
-        value: uuids.brokenCount,
-        caption: this._t("WAIFU.Hub.LinkCount", { total: uuids.totalScanned }),
-        bar: charts.uuidCompactBarHtml,
-        rows: hubTopUuidDocs, empty: this._t("WAIFU.Uuids.Empty"),
-        detail: uuids.totalScanned ? `${stats.uuidStats.validPercent}% ${this._t("WAIFU.Hub.ValidWord")}` : "—",
-        action: "batchApplyExactUuids", count: uuidsAutoCount,
-        actionLabel: this._t("WAIFU.Hub.W4Action")
-      },
-      {
-        id: "storage", title: this._t("WAIFU.Hub.W5Title"),
-        value: stats.storageStats.formattedReclaimableTotal,
-        caption: this._t("WAIFU.Hub.Reclaim", { size: stats.storageStats.formattedTrackedSize }),
-        bar: charts.storageCompactBarHtml,
-        rows: hubTopNamespaces, empty: this._t("WAIFU.Hub.NoStorage"),
-        backup: true, action: "cleanupAllOrphans",
-        count: settings.orphanedCount + flags.orphanedEntriesCount,
-        actionLabel: this._t("WAIFU.Hub.W5Action")
-      }
-    ];
-
-    const drawerItem = this._drawerSceneId && (
-      scenes.items?.find((s) => s.id === this._drawerSceneId) ??
-      scenes.ignoredItems?.find((s) => s.id === this._drawerSceneId)
-    );
-    const drawerTarget = drawerItem ? mapSceneRow(drawerItem) : null;
-    const drawerScene = drawerTarget
-      ? {
-          ...drawerTarget,
-          drawerAssets: (drawerTarget.assets ?? []).map((asset) => {
-            const slotLabel = formatAssetSlotLabel(asset);
-            return {
-              ...asset,
-              slotLabel,
-              hasIssue: Boolean(asset.isUnoptimizedRaster || asset.isOversized || asset.isMissing || asset.isHeavyBytes),
-              slotHeader: `${slotLabel} (${asset.slotType})`,
-              detailLine: [
-                asset.src,
-                asset.width > 0 ? `${asset.width}×${asset.height} (${asset.megapixels} MP)` : "",
-                asset.formattedByteSize || ""
-              ]
-                .filter(Boolean)
-                .join(" • ")
-            };
-          })
-        }
-      : null;
-
-    const ignoreSummaryLine = [
-      `${this._t("WAIFU.Domains.ScenesShort")} ${ignoreRules.scenes.length}`,
-      `${this._t("WAIFU.Hub.Settings")} ${ignoreRules.settings.length}`,
-      `${this._t("WAIFU.Storage.FlagsShort")} ${ignoreRules.flags.length}`,
-      `@UUID ${ignoreRules.uuids.length}`
-    ].join(" · ");
-
-    return {
-      ...context,
-      ...this._getBusyContext(),
-      theme,
-      accent,
-      hasReport: Boolean(report),
-      meta: report?.meta ?? {},
-      entityAudit,
-      updateUuidLabel: this._updateUuidLabel,
-      appearanceOpen: this._appearanceOpen,
-      isNightTheme: theme === "night",
-      isParchmentTheme: theme === "parchment",
-      accents: ACCENT_OPTIONS.map((id) => ({
-        id,
-        label: this._t(`WAIFU.Theme.${id[0].toUpperCase()}${id.slice(1)}`),
-        active: id === accent
-      })),
-      summary,
-      healthStateLabel: this._t(`WAIFU.Severity.${summary.healthStateBadge}`),
-      stats,
-      charts,
-      extras,
-      hasExtrasAlerts: Boolean(
-        extras.chatBloated ||
-          extras.staleCombatsCount > 0 ||
-          extras.brokenMediaCount > 0 ||
-          extras.unusedOptimizedCount > 0
-      ),
-      comparison,
-      hasCustomComparison: Boolean(this._customComparison),
-      totalIgnoredCount,
-      ignoreSummaryLine,
-      uuidsAutoCount,
-      uuidsUnmatchedCount,
-      uuidMissingPackCount: stats.uuidStats.byReason["missing-pack"] ?? 0,
-      scenes,
-      uuids,
-      settings,
-      flags,
-      thresholds,
-      inlineThresholds: editorSettings && {
-        ...editorSettings,
-        maxAssetMb: Math.max(1, Math.round(editorSettings.maxAssetBytes / (1024 * 1024))),
-        maxSettingKb: Math.max(1, Math.round(editorSettings.maxSettingBytes / 1024)),
-        maxFlagKb: Math.max(1, Math.round(editorSettings.maxFlagBytes / 1024))
-      },
-      worldLine: this._t("WAIFU.Header.WorldMeta", {
-        world: game.world?.title ?? "World",
-        system: game.system?.id ?? "",
-        systemVersion: game.system?.version ?? ""
-      }),
-      modulesLine: this._t("WAIFU.Header.ModulesMeta", {
-        active: activeModules,
-        installed: installedModules
-      }),
-      scanLine: report
-        ? this._t("WAIFU.Header.ScanMeta", {
-            time: formatScanTimestamp(report.generatedAt, lang),
-            duration: report.meta?.durationMs ?? 0
-          })
-        : this._t("WAIFU.Header.NeverScanned"),
-      hasAnyFixable: summary.totalFixable > 0,
-      drillPills,
-      reportMode: this._reportMode,
-      reportPreviewRevision: this._reportRevision,
-      hasReportPreview: preview.hasReportPreview,
-      isReportVisual: this._reportMode === "visual",
-      isReportMarkdown: this._reportMode === "markdown",
-      isReportJournal: this._reportMode === "journal",
-      overviewCards,
-      hubAutofixPreview,
-      penaltyRows,
-      domainMatrixRows,
-      autofixQueue,
-      autofixSelectedCount,
-      autofixBackupFirst: this._autofixBackupFirst,
-      drawerScene,
-      filters: this._filters,
-      sceneFilterChips: [
-        { id: "all", label: this._t("WAIFU.Scenes.FilterAll") },
-        { id: "heavy", label: this._t("WAIFU.Scenes.FilterHeavy") },
-        { id: "png", label: this._t("WAIFU.Scenes.FilterPng") },
-        { id: "geometry", label: this._t("WAIFU.Scenes.FilterGeometry") },
-        { id: "missing", label: this._t("WAIFU.Scenes.FilterMissing") },
-        ...(scenes.ignoredCount > 0
-          ? [{ id: "ignored", label: `${this._t("WAIFU.Ignore.FilterChip")} (${scenes.ignoredCount})` }]
-          : [])
-      ].map((c) => ({ ...c, active: c.id === this._filters.scenesTag })),
-      uuidFilterChips: [
-        { id: "all", label: this._t("WAIFU.Uuids.FilterAll") },
-        { id: "journal", label: this._t("WAIFU.Uuids.FilterJournals") },
-        { id: "loreframe", label: this._t("WAIFU.Uuids.FilterLoreframe") },
-        { id: "actor", label: this._t("WAIFU.Uuids.FilterActors") },
-        { id: "other", label: this._t("WAIFU.Uuids.FilterOther") },
-        { id: "matched", label: this._t("WAIFU.Uuids.FilterWithMatch") },
-        ...(uuids.ignoredCount > 0
-          ? [{ id: "ignored", label: `${this._t("WAIFU.Ignore.FilterChip")} (${uuids.ignoredCount})` }]
-          : [])
-      ].map((c) => ({ ...c, active: c.id === this._filters.uuidsTag })),
-      storageFilterChips: [
-        { id: "all", label: this._t("WAIFU.Storage.FilterAll") },
-        { id: "orphaned", label: this._t("WAIFU.Storage.FilterOrphaned") },
-        { id: "inactive", label: this._t("WAIFU.Storage.FilterInactive") },
-        { id: "bloated", label: this._t("WAIFU.Storage.FilterBloated") },
-        ...(storageIgnoredCount > 0
-          ? [{ id: "ignored", label: `${this._t("WAIFU.Ignore.FilterChip")} (${storageIgnoredCount})` }]
-          : [])
-      ].map((c) => ({ ...c, active: c.id === this._filters.storageTag })),
-      sceneRows,
-      uuidRows,
-      settingRows,
-      flagGroupRows,
-      sceneDistributionRows,
-      recommendations,
-      markdownPreview: preview.markdownPreview,
-      visualReportHtml: preview.visualReportHtml,
-      journalPreviewHtml: preview.journalPreviewHtml,
-      statusMessage: this._statusMessage
-    };
+    const baseContext = await super._prepareContext(options);
+    return buildAuditViewContext(this, baseContext, options);
   }
 
   _preRender(context, options) {
@@ -1056,7 +380,6 @@ export class WaifuAuditApp extends WaifuBaseApp {
     }
     for (const item of panels) item.hidden = item !== panel;
 
-    // Keep visited panels (including unsaved form values) until Foundry replaces main.
     const host = panel.querySelector(".waifu-panel-inner");
     if (!host.childElementCount) {
       panel.setAttribute("aria-busy", "true");
@@ -1081,12 +404,13 @@ export class WaifuAuditApp extends WaifuBaseApp {
 
   #invalidateReportPreviewCache() {
     this._charts = null;
+    this._catalogCache = null;
     this._previewRenderSeq += 1;
     this._reportRevision += 1;
     this._previewCache.clear();
   }
 
-  #buildReportPreviewPayload(report = this._report, mode = this._reportMode, lang = this._getLang()) {
+  _buildReportPreviewPayload(report = this._report, mode = this._reportMode, lang = this._getLang()) {
     if (!report) {
       return {
         visualReportHtml: "",
@@ -1167,7 +491,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
 
     const currentHost = this.element?.querySelector("[data-report-preview-body]");
     if (!currentHost) return;
-    const payload = this.#buildReportPreviewPayload(this._report, mode, this._getLang());
+    const payload = this._buildReportPreviewPayload(this._report, mode, this._getLang());
     this.#applyPreviewPayloadToHost(currentHost, mode, payload);
   }
 
@@ -1177,7 +501,6 @@ export class WaifuAuditApp extends WaifuBaseApp {
     const query = this._filters[`${kind}Query`].trim().toLowerCase();
     const chips = [...panel.querySelectorAll("[data-filter]")];
     const key = `${kind}Tag`;
-    // A cleanup can remove the last ignored row and its corresponding chip.
     if (!chips.some((chip) => chip.dataset.filter === this._filters[key])) this._filters[key] = "all";
     const tag = this._filters[key];
     for (const chip of chips) chip.setAttribute("aria-pressed", String(chip.dataset.filter === tag));
@@ -1275,34 +598,22 @@ export class WaifuAuditApp extends WaifuBaseApp {
 
   #getAllReportScenes() {
     if (!this._report?.scenes) return [];
-    return [
-      ...(this._report.scenes.items ?? []),
-      ...(this._report.scenes.ignoredItems ?? [])
-    ];
+    return [...(this._report.scenes.items ?? []), ...(this._report.scenes.ignoredItems ?? [])];
   }
 
   #getAllReportUuids() {
     if (!this._report?.uuids) return [];
-    return [
-      ...(this._report.uuids.items ?? []),
-      ...(this._report.uuids.ignoredItems ?? [])
-    ];
+    return [...(this._report.uuids.items ?? []), ...(this._report.uuids.ignoredItems ?? [])];
   }
 
   #getAllReportSettings() {
     if (!this._report?.settings) return [];
-    return [
-      ...(this._report.settings.items ?? []),
-      ...(this._report.settings.ignoredItems ?? [])
-    ];
+    return [...(this._report.settings.items ?? []), ...(this._report.settings.ignoredItems ?? [])];
   }
 
   #getAllReportFlagGroups() {
     if (!this._report?.flags) return [];
-    return [
-      ...(this._report.flags.groups ?? []),
-      ...(this._report.flags.ignoredGroups ?? [])
-    ];
+    return [...(this._report.flags.groups ?? []), ...(this._report.flags.ignoredGroups ?? [])];
   }
 
   #pruneSelection() {
@@ -1331,6 +642,11 @@ export class WaifuAuditApp extends WaifuBaseApp {
       choices.set(select.dataset.uuidSelect, select.value);
     }
     return choices;
+  }
+
+  #getCatalog() {
+    this._catalogCache ??= buildCandidateCatalog();
+    return this._catalogCache;
   }
 
   #syncSelectionUi(targetKind = null) {
@@ -1383,16 +699,15 @@ export class WaifuAuditApp extends WaifuBaseApp {
       };
 
       if (!count) continue;
-      if (kind === "settings") {
-        setBtn("delete", this._t("WAIFU.Selection.DeleteSelected"), count);
-        setBtn("ignore", this._t("WAIFU.Selection.IgnoreSelected"), count);
-      } else if (kind === "flags") {
+      if (kind === "settings" || kind === "flags") {
         setBtn("delete", this._t("WAIFU.Selection.DeleteSelected"), count);
         setBtn("ignore", this._t("WAIFU.Selection.IgnoreSelected"), count);
       } else if (kind === "uuids") {
         const choices = this.#uuidChoices();
         const selected = this.#getAllReportUuids().filter((u) => selectedSet.has(u.id));
-        const replaceableCount = selected.filter((u) => choices.get(u.id) || u.bestCandidate?.uuid).length;
+        const replaceableCount = selected.filter(
+          (u) => canReplace(u) && (choices.get(u.id) || u.bestCandidate?.uuid)
+        ).length;
         setBtn("replace", this._t("WAIFU.Selection.ReplaceSelected"), replaceableCount);
         setBtn("unlink", this._t("WAIFU.Selection.UnlinkSelected"), selected.filter(canUnlink).length);
         setBtn("ignore", this._t("WAIFU.Selection.IgnoreSelected"), count);
@@ -1402,22 +717,10 @@ export class WaifuAuditApp extends WaifuBaseApp {
           (sum, sc) => sum + (sc.assets ?? []).filter((a) => a.canAutoConvert).length,
           0
         );
-        const wallsCount = selectedScenes.reduce(
-          (sum, sc) => sum + (sc.redundantWallIds?.length ?? 0),
-          0
-        );
-        const nearWallsCount = selectedScenes.reduce(
-          (sum, sc) => sum + (sc.nearDuplicateWallIds?.length ?? 0),
-          0
-        );
-        const tokensCount = selectedScenes.reduce(
-          (sum, sc) => sum + (sc.orphanedTokenIds?.length ?? 0),
-          0
-        );
-        const lightsCount = selectedScenes.reduce(
-          (sum, sc) => sum + (sc.animatedLightIds?.length ?? 0),
-          0
-        );
+        const wallsCount = selectedScenes.reduce((sum, sc) => sum + (sc.redundantWallIds?.length ?? 0), 0);
+        const nearWallsCount = selectedScenes.reduce((sum, sc) => sum + (sc.nearDuplicateWallIds?.length ?? 0), 0);
+        const tokensCount = selectedScenes.reduce((sum, sc) => sum + (sc.orphanedTokenIds?.length ?? 0), 0);
+        const lightsCount = selectedScenes.reduce((sum, sc) => sum + (sc.animatedLightIds?.length ?? 0), 0);
         setBtn("webp", this._t("WAIFU.Selection.WebpSelected"), assetsCount);
         setBtn("walls", this._t("WAIFU.Selection.DedupeWallsSelected"), wallsCount);
         setBtn("near-walls", this._t("WAIFU.Selection.NearWallsSelected"), nearWallsCount);
@@ -1444,6 +747,8 @@ export class WaifuAuditApp extends WaifuBaseApp {
       if (this.element && !this._busy) delete this.element.dataset.busy;
     }
   }
+
+  #commitFn = () => this.#commitLocalMutation();
 
   #restoreScrollState() {
     if (!this.element || !this._scrollState) return;
@@ -1505,6 +810,14 @@ export class WaifuAuditApp extends WaifuBaseApp {
         this.#sortTableElement(table, state.colIndex, state.direction, state.type);
       }
     }
+  }
+
+  #reconcileIgnoreChange(category, ids, added) {
+    if (!this._report) return;
+    if (category === "scenes") reconcileSceneIgnore(this._report, ids, added);
+    else if (category === "settings") reconcileSettingIgnore(this._report, ids, added);
+    else if (category === "flags") reconcileFlagIgnore(this._report, ids, added);
+    else if (category === "uuids") reconcileUuidIgnore(this._report, ids, added);
   }
 
   async executeAudit({ silent = false } = {}) {
@@ -1594,10 +907,10 @@ export class WaifuAuditApp extends WaifuBaseApp {
     this._drawerSceneId = sceneId;
     const main = this.element.querySelector(".waifu-main");
     try {
-      // Inspect a single scene without rebuilding large tables or losing drafts in other tabs.
       const context = await this._prepareContext({ parts: ["drawer"] });
       const html = await foundry.applications.handlebars.renderTemplate(
-        `modules/${MODULE_ID}/templates/partials/scene-drawer.hbs`, context
+        `modules/${MODULE_ID}/templates/partials/scene-drawer.hbs`,
+        context
       );
       if (!main.isConnected || this._drawerSceneId !== sceneId) return;
       main.insertAdjacentHTML("beforeend", html);
@@ -1647,198 +960,32 @@ export class WaifuAuditApp extends WaifuBaseApp {
       ui.notifications.info(this._t("WAIFU.Notifications.NothingToFix"));
       return;
     }
+    await runAutofixQueue(this, selected, {
+      title: `${this._t("WAIFU.Autofix.ApplySelected")} (${selected.size})`,
+      withBackupOption: false,
+      backupFirst: this._autofixBackupFirst,
+      onCommit: this.#commitFn
+    });
+  }
 
-    const minConfidence = Number(this._report.thresholds?.uuidMinAutoConfidence) || 1.0;
-    const autoUuids = selected.has("apply-exact-uuids")
-      ? this._report.uuids.items.filter(
-          (u) =>
-            u.bestCandidate &&
-            (u.bestCandidate.confidence === "exact" ||
-              (Number(u.bestCandidate.score) || 0) >= minConfidence)
-        )
-      : [];
-    const webpAssets = selected.has("convert-scene-webp") ? this._report.scenes.convertibleAssets : [];
-    const wallScenes = selected.has("dedupe-walls")
-      ? this._report.scenes.items.filter((s) => s.redundantWallIds.length > 0)
-      : [];
-    const nearWallScenes = selected.has("dedupe-near-walls")
-      ? this._report.scenes.items.filter((s) => s.nearDuplicateWallIds?.length > 0)
-      : [];
-    const orphanTokenScenes = selected.has("cleanup-orphaned-tokens")
-      ? this._report.scenes.items.filter((s) => s.orphanedTokenIds?.length > 0)
-      : [];
-    const orphanSettings = selected.has("cleanup-orphaned-storage")
-      ? this._report.settings.items.filter((s) => s.isOrphaned)
-      : [];
-    const orphanFlagGroups = selected.has("cleanup-orphaned-storage")
-      ? this._report.flags.groups.filter((g) => g.isOrphaned)
-      : [];
-
-    const previewLines = [
-      ...webpAssets.slice(0, 4).map((a) => `WebP: ${a.sceneName} -> ${a.src}`),
-      ...wallScenes.slice(0, 3).map((s) => `Walls: ${s.name} (-${s.redundantWallIds.length})`),
-      ...nearWallScenes.slice(0, 3).map((s) => `~Walls: ${s.name} (-${s.nearDuplicateWallIds.length})`),
-      ...orphanTokenScenes.slice(0, 3).map((s) => `Tokens: ${s.name} (-${s.orphanedTokenIds.length})`),
-      ...autoUuids.slice(0, 3).map((u) => `@UUID: ${u.rawUuid} -> ${u.bestCandidate.name}`),
-      ...orphanSettings.slice(0, 3).map((s) => `Setting: ${s.key}`),
-      ...orphanFlagGroups.slice(0, 3).map((g) => `Flags: ${g.namespace} (${g.docCount} docs)`)
-    ];
-
-    if (!previewLines.length) {
+  static async #onFixAllRecommended() {
+    if (!this._report || this._busy) return;
+    if (!this._report.summary.totalFixable) {
       ui.notifications.info(this._t("WAIFU.Notifications.NothingToFix"));
       return;
     }
-
-    const res = await this._confirmAction(
-      `${this._t("WAIFU.Autofix.ApplySelected")} (${selected.size})`,
-      { withBackupOption: false, previewLines }
-    );
-    if (!res?.confirmed) return;
-
-    if (this._autofixBackupFirst) {
-      const deletedWalls = [...wallScenes, ...nearWallScenes]
-        .map((sc) =>
-          snapshotWallsForBackup(sc.id, [
-            ...(selected.has("dedupe-walls") ? sc.redundantWallIds : []),
-            ...(selected.has("dedupe-near-walls") ? sc.nearDuplicateWallIds ?? [] : [])
-          ])
-        )
-        .filter(Boolean);
-      const sceneMedia = webpAssets.map((a) => ({
-        sceneId: a.sceneId,
-        slotType: a.slotType,
-        levelId: a.levelId ?? null,
-        tileId: a.tileId ?? null,
-        oldSrc: a.src
-      }));
-      downloadStorageBackup(this._report, { deletedWalls, sceneMedia });
-    }
-
-    let convertedSlots = [];
-    const cleanedWalls = [];
-    const cleanedTokens = [];
-    const patchedUuidIds = [];
-    let deletedSettingKeys = [];
-    const deletedFlagGroupIds = [];
-
-    const wallOpsCount = wallScenes.length + nearWallScenes.length;
-    const totalUnits = Math.max(
-      1,
-      webpAssets.length
-        + wallOpsCount
-        + orphanTokenScenes.length
-        + autoUuids.length
-        + orphanSettings.length
-        + orphanFlagGroups.length
-    );
-    let doneUnits = 0;
-
-    await this._runBusyTask(
-      {
-        label: this._t("WAIFU.Progress.ApplyingAutofix"),
-        detail: this._t("WAIFU.Progress.PreparingQueue"),
-        initialPercent: 3,
-        cancellable: true
-      },
-      async ({ signal, update }) => {
-        if (webpAssets.length && !signal.aborted) {
-          const baseDone = doneUnits;
-          const webpRes = await convertSceneAssetsToWebp(webpAssets, this._report.thresholds, {
-            signal,
-            onProgress: (info) => {
-              const pct = Math.round(((baseDone + info.current) / totalUnits) * 100);
-              update(pct, this._t("WAIFU.Progress.ConvertingWebp"), `${info.src} (${info.current}/${info.total})`);
-            }
-          });
-          convertedSlots = webpRes.changedSlots ?? [];
-          doneUnits += webpAssets.length;
-        }
-        for (const sc of wallScenes) {
-          if (signal.aborted) break;
-          doneUnits++;
-          update(Math.round((doneUnits / totalUnits) * 100), this._t("WAIFU.Progress.CleaningWalls"), `${sc.name} (-${sc.redundantWallIds.length})`);
-          await yieldToUi();
-          const removed = await cleanupRedundantWalls(sc.id, sc.redundantWallIds);
-          if (removed > 0) cleanedWalls.push({ sceneId: sc.id, wallIds: sc.redundantWallIds });
-        }
-        for (const sc of nearWallScenes) {
-          if (signal.aborted) break;
-          doneUnits++;
-          update(Math.round((doneUnits / totalUnits) * 100), this._t("WAIFU.Progress.CleaningNearWalls"), `${sc.name} (-${sc.nearDuplicateWallIds.length})`);
-          await yieldToUi();
-          const removed = await cleanupRedundantWalls(sc.id, sc.nearDuplicateWallIds);
-          if (removed > 0) cleanedWalls.push({ sceneId: sc.id, wallIds: sc.nearDuplicateWallIds });
-        }
-        for (const sc of orphanTokenScenes) {
-          if (signal.aborted) break;
-          doneUnits++;
-          update(Math.round((doneUnits / totalUnits) * 100), this._t("WAIFU.Progress.CleaningTokens"), `${sc.name} (-${sc.orphanedTokenIds.length})`);
-          await yieldToUi();
-          const removed = await removeOrphanedTokens(sc.id, sc.orphanedTokenIds);
-          if (removed > 0) cleanedTokens.push({ sceneId: sc.id, tokenIds: sc.orphanedTokenIds });
-        }
-        if (autoUuids.length && !signal.aborted) {
-          const baseDone = doneUnits;
-          await batchPatchUuidOccurrences(
-            autoUuids.map((occurrence) => ({
-              occurrence,
-              action: {
-                mode: "replace",
-                newUuid: occurrence.bestCandidate.uuid,
-                newLabel:
-                  this._updateUuidLabel && occurrence.reason !== "missing-anchor"
-                    ? occurrence.bestCandidate.name
-                    : undefined
-              }
-            })),
-            {
-              signal,
-              onProgress: ({ current, total, occurrence }) => {
-                const pct = Math.round(((baseDone + current) / totalUnits) * 100);
-                update(pct, this._t("WAIFU.Progress.PatchingUuids"), `${occurrence.rootDocName} · ${occurrence.rawUuid} (${current}/${total})`);
-              },
-              onPatched: (op) => patchedUuidIds.push(op.occurrence.id)
-            }
-          );
-          doneUnits += autoUuids.length;
-        }
-        if (orphanSettings.length && !signal.aborted) {
-          const baseDone = doneUnits;
-          const keys = orphanSettings.map((s) => s.key);
-          await deleteWorldSettingsBatch(keys, {
-            signal,
-            onProgress: ({ current, total, key }) => {
-              const pct = Math.round(((baseDone + current) / totalUnits) * 100);
-              update(pct, this._t("WAIFU.Progress.DeletingSettings"), `${key} (${current}/${total})`);
-            },
-            onDeleted: (key) => deletedSettingKeys.push(key)
-          });
-          doneUnits += orphanSettings.length;
-        }
-        for (const grp of orphanFlagGroups) {
-          if (signal.aborted) break;
-          doneUnits++;
-          const removed = await deleteFlagGroup(grp, {
-            signal,
-            onProgress: ({ current, total, target }) => {
-              const pct = Math.round((doneUnits / totalUnits) * 100);
-              update(pct, this._t("WAIFU.Progress.DeletingFlags"), `${grp.namespace} · ${target?.docName || ""} (${current}/${total})`);
-            }
-          });
-          if (removed > 0) deletedFlagGroupIds.push(grp.id);
-        }
-        update(100, this._t("WAIFU.Progress.Finalizing"), "");
-      }
-    );
-
-    if (convertedSlots.length) reconcileConvertedAssets(this._report, convertedSlots);
-    if (cleanedWalls.length) reconcileCleanedWalls(this._report, cleanedWalls);
-    if (cleanedTokens.length) reconcileCleanedTokens(this._report, cleanedTokens);
-    if (patchedUuidIds.length) reconcileResolvedUuids(this._report, patchedUuidIds);
-    if (deletedSettingKeys.length) reconcileDeletedSettings(this._report, deletedSettingKeys);
-    if (deletedFlagGroupIds.length) reconcileDeletedFlagGroups(this._report, deletedFlagGroupIds);
-
-    await this.#commitLocalMutation();
+    const safeIds = new Set([
+      "convert-scene-webp",
+      "dedupe-walls",
+      "apply-exact-uuids",
+      "cleanup-orphaned-storage"
+    ]);
+    await runAutofixQueue(this, safeIds, {
+      title: `${this._t("WAIFU.Rail.ActionFixAllSafeSub")} (${this._report.summary.totalFixable})`,
+      withBackupOption: true,
+      backupFirst: true,
+      onCommit: this.#commitFn
+    });
   }
 
   static #onOpenFoundrySettings() {
@@ -1892,111 +1039,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
   }
 
   static async #onOpenModuleSettings() {
-    const t = readThresholdSettings();
-    const content = `
-      <div class="waifu-settings-grid">
-        <label class="waifu-settings-field">
-          <span>${escapeHtml(this._t("WAIFU.Settings.MaxTextureResolution.Name"))}</span>
-          <input type="number" name="maxTextureResolution" min="256" step="256" value="${t.maxTextureResolution}">
-        </label>
-        <label class="waifu-settings-field">
-          <span>${escapeHtml(this._t("WAIFU.Settings.MaxMegapixels.Name"))}</span>
-          <input type="number" name="maxMegapixels" min="1" step="1" value="${t.maxMegapixels}">
-        </label>
-        <label class="waifu-settings-field">
-          <span>${escapeHtml(this._t("WAIFU.Settings.MaxAssetBytes.Name"))} (MB)</span>
-          <input type="number" name="maxAssetMb" min="1" step="1" value="${Math.round(t.maxAssetBytes / (1024 * 1024))}">
-        </label>
-        <label class="waifu-settings-field">
-          <span>${escapeHtml(this._t("WAIFU.Settings.MaxWalls.Name"))}</span>
-          <input type="number" name="maxWalls" min="10" step="1" value="${t.maxWalls}">
-        </label>
-        <label class="waifu-settings-field">
-          <span>${escapeHtml(this._t("WAIFU.Settings.MaxLights.Name"))}</span>
-          <input type="number" name="maxLights" min="1" step="1" value="${t.maxLights}">
-        </label>
-        <label class="waifu-settings-field">
-          <span>${escapeHtml(this._t("WAIFU.Settings.MaxAnimations.Name"))}</span>
-          <input type="number" name="maxAnimations" min="1" step="1" value="${t.maxAnimations}">
-        </label>
-        <label class="waifu-settings-field">
-          <span>${escapeHtml(this._t("WAIFU.Settings.NearDuplicateWallTolerance.Name"))}</span>
-          <input type="number" name="nearDuplicateWallTolerance" min="0" max="10" step="1" value="${t.nearDuplicateWallTolerance}">
-        </label>
-        <label class="waifu-settings-field">
-          <span>${escapeHtml(this._t("WAIFU.Settings.WebpQuality.Name"))}</span>
-          <input type="number" name="webpQuality" min="0.5" max="1" step="0.05" value="${t.webpQuality}">
-        </label>
-        <label class="waifu-settings-field">
-          <span>${escapeHtml(this._t("WAIFU.Settings.MaxSettingBytes.Name"))} (KB)</span>
-          <input type="number" name="maxSettingKb" min="1" step="1" value="${Math.round(t.maxSettingBytes / 1024)}">
-        </label>
-        <label class="waifu-settings-field">
-          <span>${escapeHtml(this._t("WAIFU.Settings.MaxFlagBytes.Name"))} (KB)</span>
-          <input type="number" name="maxFlagKb" min="1" step="1" value="${Math.round(t.maxFlagBytes / 1024)}">
-        </label>
-        <label class="waifu-settings-field">
-          <span>${escapeHtml(this._t("WAIFU.Settings.UuidMinAutoConfidence.Name"))}</span>
-          <input type="number" name="uuidMinAutoConfidence" min="0.75" max="1" step="0.05" value="${t.uuidMinAutoConfidence}">
-        </label>
-        <label class="waifu-settings-field">
-          <span>${escapeHtml(this._t("WAIFU.Settings.MaxChatMessages.Name"))}</span>
-          <input type="number" name="maxChatMessages" min="100" step="100" value="${t.maxChatMessages}">
-        </label>
-        <label class="waifu-settings-field is-check">
-          <input type="checkbox" name="downscaleOnConvert" ${t.downscaleOnConvert ? "checked" : ""}>
-          <span>${escapeHtml(this._t("WAIFU.Settings.DownscaleOnConvert.Name"))}</span>
-        </label>
-        <label class="waifu-settings-field is-check">
-          <input type="checkbox" name="skipLargerWebp" ${t.skipLargerWebp ? "checked" : ""}>
-          <span>${escapeHtml(this._t("WAIFU.Settings.SkipLargerWebp.Name"))}</span>
-        </label>
-        <label class="waifu-settings-field is-check">
-          <input type="checkbox" name="includeChatMessages" ${t.includeChatMessages ? "checked" : ""}>
-          <span>${escapeHtml(this._t("WAIFU.Settings.IncludeChatMessages.Name"))}</span>
-        </label>
-      </div>
-    `;
-
-    const res = await this._openDialog({
-      window: { title: this._t("WAIFU.Dialogs.ThresholdsTitle") },
-      content,
-      buttons: [
-        {
-          action: "save",
-          label: this._t("WAIFU.Dialogs.BtnSaveAndAudit"),
-          icon: "fa-solid fa-check",
-          default: true,
-          callback: (_ev, btn) => {
-            const values = readThresholdEdits((name) => btn.form?.elements.namedItem(name));
-            return { action: "save", values };
-          }
-        },
-        {
-          action: "foundry",
-          label: this._t("WAIFU.Dialogs.BtnFoundrySettings"),
-          icon: "fa-solid fa-sliders",
-          callback: () => ({ action: "foundry" })
-        },
-        {
-          action: "cancel",
-          label: game.i18n.localize("Cancel"),
-          callback: () => ({ action: "cancel" })
-        }
-      ],
-      rejectClose: false
-    });
-
-    if (res?.action === "foundry") {
-      game.settings.sheet.render(true);
-      return;
-    }
-    if (res?.action === "save" && res.values) {
-      for (const [k, v] of Object.entries(res.values)) {
-        await game.settings.set(MODULE_ID, k, v);
-      }
-      await this.executeAudit();
-    }
+    await openModuleSettingsDialog(this);
   }
 
   static #onResetFilters() {
@@ -2038,8 +1081,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
       (a) => a.sceneId === sceneId && a.src === assetSrc
     );
     if (!matchingAssets.length) return;
-
-    await this.#runWebpConversion(matchingAssets);
+    await runWebpConversion(this, matchingAssets, this.#commitFn);
   }
 
   static async #onBatchConvertWebp() {
@@ -2049,264 +1091,49 @@ export class WaifuAuditApp extends WaifuBaseApp {
       ui.notifications.info(this._t("WAIFU.Notifications.NothingToFix"));
       return;
     }
-
     const previewLines = [...new Set(assets.map((a) => `${a.sceneName}: ${a.src}`))];
     const res = await this._confirmAction(
       this._t("WAIFU.Dialogs.ConfirmWebpBatch", { count: assets.length }),
       { previewLines }
     );
     if (!res?.confirmed) return;
-
-    await this.#runWebpConversion(assets);
-  }
-
-  async #runWebpConversion(assets) {
-    let changedSlots = [];
-    await this._runBusyTask(
-      {
-        label: this._t("WAIFU.Progress.ConvertingWebp"),
-        detail: assets[0]?.src || "",
-        initialPercent: 2,
-        cancellable: true
-      },
-      async ({ signal, update }) => {
-        const result = await convertSceneAssetsToWebp(assets, this._report.thresholds, {
-          signal,
-          onProgress: (info) => {
-            const pct = info.total > 0 ? Math.round((info.current / info.total) * 100) : 0;
-            update(
-              pct,
-              `${this._t("WAIFU.Progress.ConvertingWebp")} (${info.current}/${info.total})`,
-              `${info.sceneName || ""} · ${info.detail || ""}`
-            );
-          }
-        });
-        changedSlots = result.changedSlots ?? [];
-        if (result.convertedCount > 0) {
-          ui.notifications.info(
-            this._t("WAIFU.Notifications.WebpConverted", {
-              count: result.convertedCount,
-              saved: result.formattedSaved
-            })
-          );
-        }
-        if (result.skippedCount > 0) {
-          ui.notifications.info(
-            this._t("WAIFU.Notifications.WebpSkippedLarger", { count: result.skippedCount })
-          );
-        }
-        if (result.aborted) {
-          ui.notifications.info(this._t("WAIFU.Notifications.Cancelled"));
-        }
-        for (const fail of result.failures) {
-          ui.notifications.warn(
-            this._t("WAIFU.Notifications.WebpFailed", { src: fail.src, error: fail.error })
-          );
-        }
-      }
-    );
-    if (changedSlots.length) {
-      reconcileConvertedAssets(this._report, changedSlots);
-      await this.#commitLocalMutation();
-    }
-  }
-
-  async #runScenesWallCleanup(targets, mode = "redundant") {
-    const isNear = mode === "near";
-    const valid = targets.filter((sc) =>
-      isNear ? sc.nearDuplicateWallIds?.length > 0 : sc.redundantWallIds?.length > 0
-    );
-    if (!valid.length) {
-      ui.notifications.info(this._t("WAIFU.Notifications.NothingToFix"));
-      return;
-    }
-
-    const getIds = (sc) => (isNear ? sc.nearDuplicateWallIds : sc.redundantWallIds);
-    const total = valid.reduce((sum, s) => sum + getIds(s).length, 0);
-    const sceneLabel = valid.length === 1 ? valid[0].name : `${valid.length} scenes`;
-    const msgKey = isNear ? "WAIFU.Dialogs.ConfirmNearWalls" : "WAIFU.Dialogs.ConfirmDedupeWalls";
-
-    const res = await this._confirmAction(
-      this._t(msgKey, { count: total, scene: sceneLabel }),
-      {
-        withBackupOption: isNear,
-        ...(valid.length > 1
-          ? {
-              previewLines: valid.map(
-                (s) => `${s.name}: ${getIds(s).length} ${isNear ? "~dup walls" : "walls"}`
-              )
-            }
-          : {})
-      }
-    );
-    if (!res?.confirmed) return;
-
-    if (res.backupFirst) {
-      const deletedWalls = valid
-        .map((sc) => snapshotWallsForBackup(sc.id, getIds(sc)))
-        .filter(Boolean);
-      downloadStorageBackup(this._report, { deletedWalls });
-    }
-
-    const stageLabel = this._t(isNear ? "WAIFU.Progress.CleaningNearWalls" : "WAIFU.Progress.CleaningWalls");
-    const cleanedPairs = [];
-    await this._runBusyTask(
-      { label: stageLabel, detail: valid[0]?.name || "", initialPercent: 5, cancellable: true },
-      async ({ signal, update }) => {
-        for (let i = 0; i < valid.length; i++) {
-          if (signal.aborted) break;
-          const sc = valid[i];
-          const wallIds = getIds(sc);
-          update(
-            Math.round(((i + 1) / valid.length) * 100),
-            stageLabel,
-            `${sc.name} · ${wallIds.length} (${i + 1}/${valid.length})`
-          );
-          await yieldToUi();
-          const removed = await cleanupRedundantWalls(sc.id, wallIds);
-          if (removed > 0) cleanedPairs.push({ sceneId: sc.id, wallIds });
-          if (valid.length === 1) {
-            ui.notifications.info(
-              this._t("WAIFU.Notifications.WallsCleaned", { count: removed, scene: sc.name })
-            );
-          }
-        }
-      }
-    );
-    if (cleanedPairs.length) {
-      reconcileCleanedWalls(this._report, cleanedPairs);
-    }
-    await this.#commitLocalMutation();
-  }
-
-  async #runScenesOrphanTokenCleanup(targets) {
-    const valid = targets.filter((sc) => sc.orphanedTokenIds?.length > 0);
-    if (!valid.length) {
-      ui.notifications.info(this._t("WAIFU.Notifications.NothingToFix"));
-      return;
-    }
-
-    const total = valid.reduce((sum, s) => sum + s.orphanedTokenIds.length, 0);
-    const sceneLabel = valid.length === 1 ? valid[0].name : `${valid.length} scenes`;
-    const res = await this._confirmAction(
-      this._t("WAIFU.Dialogs.ConfirmOrphanTokens", { count: total, scene: sceneLabel }),
-      valid.length > 1
-        ? { previewLines: valid.map((s) => `${s.name}: ${s.orphanedTokenIds.length} tokens`) }
-        : {}
-    );
-    if (!res?.confirmed) return;
-
-    const stageLabel = this._t("WAIFU.Progress.CleaningTokens");
-    const cleanedPairs = [];
-    await this._runBusyTask(
-      { label: stageLabel, detail: valid[0]?.name || "", initialPercent: 5, cancellable: true },
-      async ({ signal, update }) => {
-        for (let i = 0; i < valid.length; i++) {
-          if (signal.aborted) break;
-          const sc = valid[i];
-          update(
-            Math.round(((i + 1) / valid.length) * 100),
-            stageLabel,
-            `${sc.name} · ${sc.orphanedTokenIds.length} (${i + 1}/${valid.length})`
-          );
-          await yieldToUi();
-          const removed = await removeOrphanedTokens(sc.id, sc.orphanedTokenIds);
-          if (removed > 0) cleanedPairs.push({ sceneId: sc.id, tokenIds: sc.orphanedTokenIds });
-          if (valid.length === 1) {
-            ui.notifications.info(
-              this._t("WAIFU.Notifications.OrphanTokensCleaned", { count: removed, scene: sc.name })
-            );
-          }
-        }
-      }
-    );
-    if (cleanedPairs.length) {
-      reconcileCleanedTokens(this._report, cleanedPairs);
-    }
-    await this.#commitLocalMutation();
-  }
-
-  async #runScenesDisableLightAnims(targets) {
-    const valid = targets.filter((sc) => sc.animatedLightIds?.length > 0);
-    if (!valid.length) {
-      ui.notifications.info(this._t("WAIFU.Notifications.NothingToFix"));
-      return;
-    }
-
-    const total = valid.reduce((sum, s) => sum + s.animatedLightIds.length, 0);
-    const sceneLabel = valid.length === 1 ? valid[0].name : `${valid.length} scenes`;
-    const res = await this._confirmAction(
-      this._t("WAIFU.Dialogs.ConfirmDisableLightAnims", { count: total, scene: sceneLabel }),
-      valid.length > 1
-        ? { previewLines: valid.map((s) => `${s.name}: ${s.animatedLightIds.length} lights`) }
-        : {}
-    );
-    if (!res?.confirmed) return;
-
-    const stageLabel = this._t("WAIFU.Progress.DisablingLightAnims");
-    const clearedPairs = [];
-    await this._runBusyTask(
-      { label: stageLabel, detail: valid[0]?.name || "", initialPercent: 5, cancellable: true },
-      async ({ signal, update }) => {
-        for (let i = 0; i < valid.length; i++) {
-          if (signal.aborted) break;
-          const sc = valid[i];
-          update(
-            Math.round(((i + 1) / valid.length) * 100),
-            stageLabel,
-            `${sc.name} · ${sc.animatedLightIds.length} (${i + 1}/${valid.length})`
-          );
-          await yieldToUi();
-          const updated = await disableLightAnimations(sc.id, sc.animatedLightIds);
-          if (updated > 0) clearedPairs.push({ sceneId: sc.id, lightIds: sc.animatedLightIds });
-          if (valid.length === 1) {
-            ui.notifications.info(
-              this._t("WAIFU.Notifications.LightAnimsCleared", { count: updated, scene: sc.name })
-            );
-          }
-        }
-      }
-    );
-    if (clearedPairs.length) {
-      reconcileDisabledLightAnims(this._report, clearedPairs);
-    }
-    await this.#commitLocalMutation();
+    await runWebpConversion(this, assets, this.#commitFn);
   }
 
   static async #onDedupeSceneWalls(_event, target) {
     if (!this._report || this._busy) return;
     const scene = this.#getAllReportScenes().find((s) => s.id === target.dataset.sceneId);
     if (!scene?.redundantWallIds?.length) return;
-    await this.#runScenesWallCleanup([scene], "redundant");
+    await runScenesWallCleanup(this, [scene], "redundant", this.#commitFn);
   }
 
   static async #onBatchDedupeWalls() {
     if (!this._report || this._busy) return;
-    await this.#runScenesWallCleanup(this._report.scenes.items, "redundant");
+    await runScenesWallCleanup(this, this._report.scenes.items, "redundant", this.#commitFn);
   }
 
   static async #onDedupeNearWalls(_event, target) {
     if (!this._report || this._busy) return;
     const scene = this.#getAllReportScenes().find((s) => s.id === target.dataset.sceneId);
     if (!scene?.nearDuplicateWallIds?.length) return;
-    await this.#runScenesWallCleanup([scene], "near");
+    await runScenesWallCleanup(this, [scene], "near", this.#commitFn);
   }
 
   static async #onBatchDedupeNearWalls() {
     if (!this._report || this._busy) return;
-    await this.#runScenesWallCleanup(this._report.scenes.items, "near");
+    await runScenesWallCleanup(this, this._report.scenes.items, "near", this.#commitFn);
   }
 
   static async #onCleanOrphanTokens(_event, target) {
     if (!this._report || this._busy) return;
     const scene = this.#getAllReportScenes().find((s) => s.id === target.dataset.sceneId);
     if (!scene?.orphanedTokenIds?.length) return;
-    await this.#runScenesOrphanTokenCleanup([scene]);
+    await runScenesOrphanTokenCleanup(this, [scene], this.#commitFn);
   }
 
   static async #onBatchCleanOrphanTokens() {
     if (!this._report || this._busy) return;
-    await this.#runScenesOrphanTokenCleanup(this._report.scenes.items);
+    await runScenesOrphanTokenCleanup(this, this._report.scenes.items, this.#commitFn);
   }
 
   static async #onFocusSceneCanvas(_event, target) {
@@ -2325,66 +1152,16 @@ export class WaifuAuditApp extends WaifuBaseApp {
     if (!this._report || this._busy) return;
     const scene = this.#getAllReportScenes().find((s) => s.id === target.dataset.sceneId);
     if (!scene?.animatedLightIds?.length) return;
-    await this.#runScenesDisableLightAnims([scene]);
-  }
-
-  async #runUuidBatchPatch(operations, { fromSelection = false, singleMessageKey = null } = {}) {
-    if (!operations?.length) return 0;
-    const patchedIds = [];
-    const stageLabel = this._t("WAIFU.Progress.PatchingUuids");
-
-    const updated = await this._runBusyTask(
-      {
-        label: stageLabel,
-        detail: `${operations[0].occurrence.rootDocName} · ${operations[0].occurrence.rawUuid}`,
-        initialPercent: 5,
-        cancellable: operations.length > 1
-      },
-      async ({ signal, update }) =>
-        batchPatchUuidOccurrences(operations, {
-          signal,
-          onProgress: ({ current, total, occurrence }) => {
-            const pct = total > 0 ? Math.round((current / total) * 100) : 100;
-            update(pct, stageLabel, `${occurrence.rootDocName} · ${occurrence.rawUuid} (${current}/${total})`);
-          },
-          onPatched: (op) => patchedIds.push(op.occurrence.id)
-        })
-    );
-
-    if (patchedIds.length) {
-      reconcileResolvedUuids(this._report, patchedIds);
-      if (fromSelection) {
-        for (const id of patchedIds) this._selection.uuids.delete(id);
-      }
-    }
-
-    if (patchedIds.length < operations.length) {
-      ui.notifications.warn(this._t("WAIFU.Notifications.UuidSkipped", {
-        count: operations.length - patchedIds.length
-      }));
-    }
-    if (patchedIds.length > 0) {
-      if (singleMessageKey && operations.length === 1 && updated > 0) {
-        ui.notifications.info(
-          this._t(singleMessageKey, { doc: operations[0].occurrence.targetDocName })
-        );
-      } else if (operations.length > 1) {
-        ui.notifications.info(this._t("WAIFU.Notifications.UuidBatchReplaced", { count: updated }));
-      }
-      await this.#commitLocalMutation();
-    }
-    return updated;
+    await runScenesDisableLightAnims(this, [scene], this.#commitFn);
   }
 
   static async #onApplySingleUuid(_event, target) {
     if (!this._report || this._busy) return;
     const occId = target.dataset.occId;
     const occurrence = this.#getAllReportUuids().find((item) => item.id === occId);
-    if (!occurrence) return;
+    if (!occurrence || !canReplace(occurrence)) return;
 
-    const selectEl = this.element?.querySelector(
-      `select[data-uuid-select="${CSS.escape(occId)}"]`
-    );
+    const selectEl = this.element?.querySelector(`select[data-uuid-select="${CSS.escape(occId)}"]`);
     const chosenUuid = selectEl?.value || occurrence.bestCandidate?.uuid;
     if (!chosenUuid) return;
 
@@ -2393,96 +1170,37 @@ export class WaifuAuditApp extends WaifuBaseApp {
       this._updateUuidLabel && occurrence.reason !== "missing-anchor"
         ? matchedCandidate?.name
         : undefined;
-    await this.#runUuidBatchPatch(
+    await runUuidBatchPatch(
+      this,
       [{ occurrence, action: { mode: "replace", newUuid: chosenUuid, newLabel } }],
-      { singleMessageKey: "WAIFU.Notifications.UuidReplaced" }
+      { singleMessageKey: "WAIFU.Notifications.UuidReplaced", onCommit: this.#commitFn }
     );
-  }
-
-  #candidateSource(item) {
-    if (item.sourceLabel === "World" && !item.uuid.startsWith("Compendium.")) {
-      return this._t("WAIFU.Uuids.World");
-    }
-    return item.sourceLabel;
   }
 
   static async #onPickUuidManual(_event, target) {
     if (!this._report || this._busy) return;
     const occId = target.dataset.occId;
     const occurrence = this.#getAllReportUuids().find((item) => item.id === occId);
-    if (!occurrence) return;
+    if (!occurrence || !canReplace(occurrence)) return;
 
-    const catalog = buildCandidateCatalog();
-    const initialQuery = occurrence.label || "";
-    const content = `
-      <div style="display:grid;gap:8px;">
-        <div class="waifu-mono">${escapeHtml(occurrence.rawUuid)} (${escapeHtml(occurrence.targetDocType || this._t("WAIFU.Uuids.AnyTypeLabel"))})</div>
-        <div class="waifu-toolbar">
-          <input type="search" data-manual-search value="${escapeHtml(initialQuery)}" placeholder="${escapeHtml(this._t("WAIFU.Uuids.ManualSearchPlaceholder"))}" style="flex:1 1 12rem;min-width:0;">
-          <label class="waifu-check-pill"><input type="checkbox" data-manual-anytype> ${escapeHtml(this._t("WAIFU.Uuids.AnyTypeLabel"))}</label>
-        </div>
-        <div class="waifu-modal-list" data-manual-results></div>
-      </div>
-    `;
-
-    let chosen = null;
-    await this._openDialog({
-      window: { title: this._t("WAIFU.Dialogs.ManualPickerTitle") },
-      content,
-      render: (arg1, arg2) => {
-        const root = this._getDialogRoot(arg1, arg2);
-        if (!root) return;
-        const searchInput = root.querySelector("[data-manual-search]");
-        const anyTypeBox = root.querySelector("[data-manual-anytype]");
-        const resultsEl = root.querySelector("[data-manual-results]");
-        if (!searchInput || !resultsEl) return;
-
-        const refresh = () => {
-          const docType = anyTypeBox?.checked ? null : occurrence.targetDocType;
-          const items = searchUuidCatalog(searchInput.value, catalog, { docType, limit: 30 });
-          resultsEl.innerHTML = items.length
-            ? items
-                .map(
-                  (item) =>
-                    `<div class="waifu-modal-row">
-                      <div class="waifu-cell-stack">
-                        <strong>${escapeHtml(item.name)}</strong>
-                        <span class="waifu-mono">${escapeHtml(item.docType)} • ${escapeHtml(this.#candidateSource(item))} • ${escapeHtml(item.uuid)}</span>
-                      </div>
-                      <button type="button" class="waifu-btn is-sm is-primary" data-pick-uuid="${escapeHtml(item.uuid)}" data-pick-name="${escapeHtml(item.name)}">${escapeHtml(this._t("WAIFU.Uuids.BtnApply"))}</button>
-                    </div>`
-                )
-                .join("")
-            : `<p class="waifu-empty">${escapeHtml(this._t("WAIFU.Uuids.NoCandidate"))}</p>`;
-        };
-
-        searchInput.addEventListener("input", refresh);
-        anyTypeBox?.addEventListener("change", refresh);
-        resultsEl.addEventListener("click", (ev) => {
-          const btn = ev.target.closest("[data-pick-uuid]");
-          if (!btn) return;
-          chosen = { uuid: btn.dataset.pickUuid, name: btn.dataset.pickName };
-          root.querySelector('button[data-action="cancel"]')?.click();
-        });
-        refresh();
-      },
-      buttons: [{ action: "cancel", label: game.i18n.localize("Close") }],
-      rejectClose: false
-    });
-
+    const chosen = await openManualUuidPickerDialog(this, occurrence, this.#getCatalog());
     if (!chosen?.uuid) return;
-    await this.#runUuidBatchPatch(
+    await runUuidBatchPatch(
+      this,
       [
         {
           occurrence,
           action: {
             mode: "replace",
             newUuid: chosen.uuid,
-            newLabel: this._updateUuidLabel ? chosen.name : undefined
+            newLabel:
+              this._updateUuidLabel && occurrence.reason !== "missing-anchor"
+                ? chosen.name
+                : undefined
           }
         }
       ],
-      { singleMessageKey: "WAIFU.Notifications.UuidReplaced" }
+      { singleMessageKey: "WAIFU.Notifications.UuidReplaced", onCommit: this.#commitFn }
     );
   }
 
@@ -2492,9 +1210,10 @@ export class WaifuAuditApp extends WaifuBaseApp {
     const occurrence = this.#getAllReportUuids().find((item) => item.id === occId);
     if (!occurrence || !canUnlink(occurrence)) return;
 
-    await this.#runUuidBatchPatch(
+    await runUuidBatchPatch(
+      this,
       [{ occurrence, action: { mode: "unlink" } }],
-      { singleMessageKey: "WAIFU.Notifications.UuidUnlinked" }
+      { singleMessageKey: "WAIFU.Notifications.UuidUnlinked", onCommit: this.#commitFn }
     );
   }
 
@@ -2503,6 +1222,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
     const minConfidence = Number(this._report.thresholds?.uuidMinAutoConfidence) || 1.0;
     const autoItems = this._report.uuids.items.filter(
       (item) =>
+        canReplace(item) &&
         item.bestCandidate &&
         (item.bestCandidate.confidence === "exact" ||
           (Number(item.bestCandidate.score) || 0) >= minConfidence)
@@ -2533,7 +1253,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
             : undefined
       }
     }));
-    await this.#runUuidBatchPatch(operations);
+    await runUuidBatchPatch(this, operations, { onCommit: this.#commitFn });
   }
 
   static async #onBatchUnlinkNoMatch() {
@@ -2550,154 +1270,15 @@ export class WaifuAuditApp extends WaifuBaseApp {
     );
     if (!res?.confirmed) return;
 
-    await this.#runUuidBatchPatch(
-      targets.map((occurrence) => ({ occurrence, action: { mode: "unlink" } }))
+    await runUuidBatchPatch(
+      this,
+      targets.map((occurrence) => ({ occurrence, action: { mode: "unlink" } })),
+      { onCommit: this.#commitFn }
     );
   }
 
   static async #onInspectSetting(_event, target) {
-    const key = target.dataset.settingKey;
-    const worldStorage = game.settings?.storage?.get?.("world");
-    const items = worldStorage?.contents ?? [...(worldStorage?.values?.() ?? [])];
-    const doc = items.find((i) => i.key === key);
-    if (!doc) return;
-
-    const fullJson = JSON.stringify(doc.value, null, 2);
-    const truncatedNote =
-      fullJson.length > 40_000
-        ? `<p class="waifu-mono">${escapeHtml(this._t("WAIFU.Dialogs.TruncatedNote", { total: fullJson.length }))}</p>`
-        : "";
-    const actionRes = await this._openDialog({
-      window: { title: `${this._t("WAIFU.Dialogs.InspectTitle")}: ${key}` },
-      content: `${truncatedNote}<pre style="max-block-size: 360px; overflow: auto; user-select: text;">${escapeHtml(
-        fullJson.slice(0, 40_000)
-      )}</pre>`,
-      buttons: [
-        {
-          action: "copy",
-          label: this._t("WAIFU.Dialogs.BtnCopyJson"),
-          icon: "fa-solid fa-copy",
-          callback: () => "copy"
-        },
-        { action: "close", label: game.i18n.localize("Close"), default: true }
-      ],
-      rejectClose: false
-    });
-    if (actionRes === "copy") {
-      await navigator.clipboard.writeText(fullJson);
-      ui.notifications.info(this._t("WAIFU.Notifications.Copied"));
-    }
-  }
-
-  async #runSettingsDeletion(items, confirmMessage) {
-    if (!items.length) return;
-    const hasActiveOrCore = items.some(
-      (item) => item.moduleState === "active" || item.moduleState === "core"
-    );
-    const fullMsg = hasActiveOrCore
-      ? `${confirmMessage} ${this._t("WAIFU.Dialogs.ActiveModuleWarning")}`
-      : confirmMessage;
-    const res = await this._confirmAction(fullMsg, {
-      withBackupOption: true,
-      ...(items.length > 1
-        ? { previewLines: items.map((s) => `${s.key} (${s.formattedSize} • ${s.statusLabel ?? s.status})`) }
-        : {})
-    });
-    if (!res?.confirmed) return;
-    if (res.backupFirst) downloadStorageBackup(this._report);
-
-    const keys = items.map((item) => item.key);
-    const stageLabel = this._t("WAIFU.Progress.DeletingSettings");
-    const deletedKeys = [];
-    await this._runBusyTask(
-      {
-        label: stageLabel,
-        detail: keys[0] || "",
-        initialPercent: 5,
-        cancellable: items.length > 1
-      },
-      async ({ signal, update }) => {
-        await deleteWorldSettingsBatch(keys, {
-          signal,
-          onProgress: ({ current, total, key }) => {
-            const pct = total > 0 ? Math.round((current / total) * 100) : 100;
-            update(pct, stageLabel, `${key} (${current}/${total})`);
-          },
-          onDeleted: (key) => deletedKeys.push(key)
-        });
-      }
-    );
-
-    if (deletedKeys.length) {
-      reconcileDeletedSettings(this._report, deletedKeys);
-    }
-    if (items.length === 1 && deletedKeys.length === 1) {
-      ui.notifications.info(this._t("WAIFU.Notifications.SettingDeleted", { key: deletedKeys[0] }));
-    } else {
-      ui.notifications.info(
-        this._t("WAIFU.Notifications.SettingsBatchDeleted", { count: deletedKeys.length })
-      );
-    }
-    await this.#commitLocalMutation();
-  }
-
-  async #runFlagGroupsDeletion(groups, confirmMessage) {
-    if (!groups.length) return;
-    const hasActiveOrCore = groups.some(
-      (grp) => grp.moduleState === "active" || grp.moduleState === "core"
-    );
-    const fullMsg = hasActiveOrCore
-      ? `${confirmMessage} ${this._t("WAIFU.Dialogs.ActiveModuleWarning")}`
-      : confirmMessage;
-    const res = await this._confirmAction(fullMsg, {
-      withBackupOption: true,
-      ...(groups.length > 1
-        ? { previewLines: groups.map((g) => `${g.namespace} (${g.docCount} docs • ${g.formattedSize})`) }
-        : {})
-    });
-    if (!res?.confirmed) return;
-    if (res.backupFirst) downloadStorageBackup(this._report);
-
-    const stageLabel = this._t("WAIFU.Progress.DeletingFlags");
-    const totalDocs = Math.max(1, groups.reduce((sum, g) => sum + (g.targets?.length || g.docCount || 1), 0));
-    let processedDocs = 0;
-    let totalRemoved = 0;
-    const deletedGroupIds = [];
-
-    await this._runBusyTask(
-      {
-        label: stageLabel,
-        detail: groups[0]?.namespace || "",
-        initialPercent: 5,
-        cancellable: true
-      },
-      async ({ signal, update }) => {
-        for (const grp of groups) {
-          if (signal.aborted) break;
-          const baseProcessed = processedDocs;
-          const removed = await deleteFlagGroup(grp, {
-            signal,
-            onProgress: ({ current, total, target }) => {
-              const frac = Math.min(totalDocs, baseProcessed + current) / totalDocs;
-              update(
-                Math.round(frac * 100),
-                stageLabel,
-                `${grp.namespace} · ${target?.docName || target?.docUuid || ""} (${current}/${total})`
-              );
-            }
-          });
-          processedDocs += grp.targets?.length || grp.docCount || 1;
-          totalRemoved += removed;
-          if (removed > 0) deletedGroupIds.push(grp.id);
-        }
-      }
-    );
-
-    if (deletedGroupIds.length) {
-      reconcileDeletedFlagGroups(this._report, deletedGroupIds);
-    }
-    ui.notifications.info(this._t("WAIFU.Notifications.FlagsDeleted", { count: totalRemoved }));
-    await this.#commitLocalMutation();
+    await inspectSettingDialog(this, target.dataset.settingKey);
   }
 
   static async #onDeleteSingleSetting(_event, target) {
@@ -2705,9 +1286,11 @@ export class WaifuAuditApp extends WaifuBaseApp {
     const key = target.dataset.settingKey;
     const item = this.#getAllReportSettings().find((s) => s.key === key);
     if (!item) return;
-    await this.#runSettingsDeletion(
+    await runSettingsDeletion(
+      this,
       [item],
-      this._t("WAIFU.Dialogs.ConfirmDeleteSetting", { key, size: item.formattedSize })
+      this._t("WAIFU.Dialogs.ConfirmDeleteSetting", { key, size: item.formattedSize }),
+      this.#commitFn
     );
   }
 
@@ -2715,9 +1298,11 @@ export class WaifuAuditApp extends WaifuBaseApp {
     if (!this._report || this._busy) return;
     const orphaned = this._report.settings.items.filter((s) => s.isOrphaned);
     if (!orphaned.length) return;
-    await this.#runSettingsDeletion(
+    await runSettingsDeletion(
+      this,
       orphaned,
-      this._t("WAIFU.Dialogs.ConfirmDeleteOrphanSettings", { count: orphaned.length })
+      this._t("WAIFU.Dialogs.ConfirmDeleteOrphanSettings", { count: orphaned.length }),
+      this.#commitFn
     );
   }
 
@@ -2725,87 +1310,22 @@ export class WaifuAuditApp extends WaifuBaseApp {
     const groupId = target.dataset.groupId;
     const group = this.#getAllReportFlagGroups().find((g) => g.id === groupId);
     if (!group) return;
-
-    const rowsHtml = group.targets
-      .slice(0, 100)
-      .map(
-        (t) =>
-          `<div class="waifu-modal-row" data-flag-row="${escapeHtml(t.docUuid)}">
-            <div class="waifu-cell-stack">
-              <strong>${escapeHtml(t.docName)} (${escapeHtml(t.formattedSize)})</strong>
-              <span class="waifu-mono">${escapeHtml(t.docUuid)}</span>
-            </div>
-            <div class="waifu-row-actions">
-              <button type="button" class="waifu-btn is-sm" data-flag-open="${escapeHtml(t.docUuid)}">${escapeHtml(this._t("WAIFU.Uuids.BtnOpen"))}</button>
-              <button type="button" class="waifu-btn is-sm" data-flag-view="${escapeHtml(t.docUuid)}">JSON</button>
-              <button type="button" class="waifu-btn is-sm is-danger" data-flag-del="${escapeHtml(t.docUuid)}">${escapeHtml(this._t("WAIFU.Storage.BtnDelete"))}</button>
-            </div>
-          </div>`
-      )
-      .join("");
-
-    const deletedUuids = [];
-    await this._openDialog({
-      window: { title: `${this._t("WAIFU.Dialogs.InspectTitle")}: ${group.namespace}` },
-      content: `<div class="waifu-modal-list" data-flag-inspector>${rowsHtml}</div>`,
-      render: (arg1, arg2) => {
-        const root = this._getDialogRoot(arg1, arg2);
-        const list = root?.querySelector("[data-flag-inspector]");
-        if (!list) return;
-        list.addEventListener("click", async (ev) => {
-          const openBtn = ev.target.closest("[data-flag-open]");
-          if (openBtn) {
-            const doc = await fromUuid(openBtn.dataset.flagOpen);
-            doc?.sheet?.render(true);
-            return;
-          }
-          const viewBtn = ev.target.closest("[data-flag-view]");
-          if (viewBtn) {
-            const doc = await fromUuid(viewBtn.dataset.flagView);
-            const payload = doc?.flags?.[group.namespace];
-            const json = JSON.stringify(payload ?? {}, null, 2);
-            await this._openDialog({
-              window: { title: `${group.namespace} — ${doc?.name ?? viewBtn.dataset.flagView}` },
-              content: `<pre style="max-block-size:340px;overflow:auto;user-select:text;">${escapeHtml(json.slice(0, 40_000))}</pre>`,
-              buttons: [{ action: "close", label: game.i18n.localize("Close"), default: true }]
-            });
-            return;
-          }
-          const delBtn = ev.target.closest("[data-flag-del]");
-          if (delBtn) {
-            const uuid = delBtn.dataset.flagDel;
-            const ok = await deleteSingleDocumentFlag(uuid, group.namespace);
-            if (ok) {
-              deletedUuids.push(uuid);
-              delBtn.closest("[data-flag-row]")?.remove();
-              ui.notifications.info(this._t("WAIFU.Notifications.FlagsDeleted", { count: 1 }));
-            }
-          }
-        });
-      },
-      buttons: [{ action: "close", label: game.i18n.localize("Close"), default: true }],
-      rejectClose: false
-    });
-
-    if (deletedUuids.length) {
-      for (const uuid of deletedUuids) {
-        reconcileDeletedFlagTarget(this._report, groupId, uuid);
-      }
-      await this.#commitLocalMutation();
-    }
+    await inspectFlagGroupDialog(this, group, this.#commitFn);
   }
 
   static async #onDeleteFlagGroup(_event, target) {
     if (!this._report || this._busy) return;
     const group = this.#getAllReportFlagGroups().find((g) => g.id === target.dataset.groupId);
     if (!group) return;
-    await this.#runFlagGroupsDeletion(
+    await runFlagGroupsDeletion(
+      this,
       [group],
       this._t("WAIFU.Dialogs.ConfirmDeleteOrphanFlags", {
         namespace: group.namespace,
         count: group.docCount,
         size: group.formattedSize
-      })
+      }),
+      this.#commitFn
     );
   }
 
@@ -2813,237 +1333,19 @@ export class WaifuAuditApp extends WaifuBaseApp {
     if (!this._report || this._busy) return;
     const orphanGroups = this._report.flags.groups.filter((g) => g.isOrphaned);
     if (!orphanGroups.length) return;
-    await this.#runFlagGroupsDeletion(
+    await runFlagGroupsDeletion(
+      this,
       orphanGroups,
       this._t("WAIFU.Dialogs.ConfirmDeleteAllOrphanFlags", {
         count: this._report.flags.orphanedEntriesCount
-      })
+      }),
+      this.#commitFn
     );
   }
 
   static async #onCleanupAllOrphans() {
     if (!this._report || this._busy) return;
-    const orphanSettings = this._report.settings.items.filter((s) => s.isOrphaned);
-    const orphanGroups = this._report.flags.groups.filter((g) => g.isOrphaned);
-    const totalCount = orphanSettings.length + this._report.flags.orphanedEntriesCount;
-    if (!totalCount) {
-      ui.notifications.info(this._t("WAIFU.Notifications.NothingToFix"));
-      return;
-    }
-
-    const res = await this._confirmAction(
-      this._t("WAIFU.Overview.ApplyOrphanCleanup", { count: totalCount }),
-      { withBackupOption: true }
-    );
-    if (!res?.confirmed) return;
-    if (res.backupFirst) downloadStorageBackup(this._report);
-
-    const deletedSettingKeys = [];
-    const deletedFlagGroupIds = [];
-    const totalUnits = Math.max(1, orphanSettings.length + orphanGroups.length);
-    let doneUnits = 0;
-
-    await this._runBusyTask(
-      {
-        label: this._t("WAIFU.Progress.DeletingSettings"),
-        detail: orphanSettings[0]?.key || orphanGroups[0]?.namespace || "",
-        initialPercent: 5,
-        cancellable: true
-      },
-      async ({ signal, update }) => {
-        if (orphanSettings.length) {
-          const keys = orphanSettings.map((s) => s.key);
-          const deletedSettings = await deleteWorldSettingsBatch(keys, {
-            signal,
-            onProgress: ({ current, total, key }) => {
-              const pct = Math.round(((doneUnits + current) / totalUnits) * 100);
-              update(pct, this._t("WAIFU.Progress.DeletingSettings"), `${key} (${current}/${total})`);
-            },
-            onDeleted: (key) => deletedSettingKeys.push(key)
-          });
-          doneUnits += orphanSettings.length;
-          ui.notifications.info(
-            this._t("WAIFU.Notifications.SettingsBatchDeleted", { count: deletedSettings })
-          );
-        }
-        if (orphanGroups.length && !signal.aborted) {
-          let deletedFlags = 0;
-          for (const grp of orphanGroups) {
-            if (signal.aborted) break;
-            doneUnits++;
-            const removed = await deleteFlagGroup(grp, {
-              signal,
-              onProgress: ({ current, total, target }) => {
-                const pct = Math.round((doneUnits / totalUnits) * 100);
-                update(pct, this._t("WAIFU.Progress.DeletingFlags"), `${grp.namespace} · ${target?.docName || ""} (${current}/${total})`);
-              }
-            });
-            deletedFlags += removed;
-            if (removed > 0) deletedFlagGroupIds.push(grp.id);
-          }
-          ui.notifications.info(this._t("WAIFU.Notifications.FlagsDeleted", { count: deletedFlags }));
-        }
-      }
-    );
-    if (deletedSettingKeys.length) reconcileDeletedSettings(this._report, deletedSettingKeys);
-    if (deletedFlagGroupIds.length) reconcileDeletedFlagGroups(this._report, deletedFlagGroupIds);
-    await this.#commitLocalMutation();
-  }
-
-  static async #onFixAllRecommended() {
-    if (!this._report || this._busy) return;
-    const summary = this._report.summary;
-    if (!summary.totalFixable) {
-      ui.notifications.info(this._t("WAIFU.Notifications.NothingToFix"));
-      return;
-    }
-
-    const minConfidence = Number(this._report.thresholds?.uuidMinAutoConfidence) || 1.0;
-    const autoUuids = this._report.uuids.items.filter(
-      (u) =>
-        u.bestCandidate &&
-        (u.bestCandidate.confidence === "exact" ||
-          (Number(u.bestCandidate.score) || 0) >= minConfidence)
-    );
-    const wallScenes = this._report.scenes.items.filter((s) => s.redundantWallIds.length > 0);
-    const orphanSettings = this._report.settings.items.filter((s) => s.isOrphaned);
-    const orphanFlagGroups = this._report.flags.groups.filter((g) => g.isOrphaned);
-
-    const previewLines = [
-      ...this._report.scenes.convertibleAssets.slice(0, 4).map((a) => `WebP: ${a.sceneName} -> ${a.src}`),
-      ...wallScenes.slice(0, 3).map((s) => `Walls: ${s.name} (-${s.redundantWallIds.length})`),
-      ...autoUuids.slice(0, 3).map((u) => `@UUID: ${u.rawUuid} -> ${u.bestCandidate.name}`),
-      ...orphanSettings.slice(0, 3).map((s) => `Setting: ${s.key}`),
-      ...orphanFlagGroups.slice(0, 3).map((g) => `Flags: ${g.namespace} (${g.docCount} docs)`)
-    ];
-
-    const res = await this._confirmAction(
-      `${this._t("WAIFU.Rail.ActionFixAllSafeSub")} (${summary.totalFixable})`,
-      { withBackupOption: true, previewLines }
-    );
-    if (!res?.confirmed) return;
-    if (res.backupFirst) {
-      const deletedWalls = wallScenes
-        .map((sc) => snapshotWallsForBackup(sc.id, sc.redundantWallIds))
-        .filter(Boolean);
-      const sceneMedia = this._report.scenes.convertibleAssets.map((a) => ({
-        sceneId: a.sceneId,
-        slotType: a.slotType,
-        levelId: a.levelId ?? null,
-        tileId: a.tileId ?? null,
-        oldSrc: a.src
-      }));
-      downloadStorageBackup(this._report, { deletedWalls, sceneMedia });
-    }
-
-    let convertedSlots = [];
-    const cleanedWalls = [];
-    const patchedUuidIds = [];
-    const deletedSettingKeys = [];
-    const deletedFlagGroupIds = [];
-
-    const totalUnits = Math.max(
-      1,
-      this._report.scenes.convertibleAssets.length
-        + wallScenes.length
-        + autoUuids.length
-        + orphanSettings.length
-        + orphanFlagGroups.length
-    );
-    let doneUnits = 0;
-
-    await this._runBusyTask(
-      {
-        label: this._t("WAIFU.Progress.ApplyingAutofix"),
-        detail: this._t("WAIFU.Progress.PreparingQueue"),
-        initialPercent: 3,
-        cancellable: true
-      },
-      async ({ signal, update }) => {
-        if (this._report.scenes.convertibleAssets.length && !signal.aborted) {
-          const baseDone = doneUnits;
-          const webpRes = await convertSceneAssetsToWebp(
-            this._report.scenes.convertibleAssets,
-            this._report.thresholds,
-            {
-              signal,
-              onProgress: (info) => {
-                const pct = Math.round(((baseDone + info.current) / totalUnits) * 100);
-                update(pct, this._t("WAIFU.Progress.ConvertingWebp"), `${info.src} (${info.current}/${info.total})`);
-              }
-            }
-          );
-          convertedSlots = webpRes.changedSlots ?? [];
-          doneUnits += this._report.scenes.convertibleAssets.length;
-        }
-        for (const sc of wallScenes) {
-          if (signal.aborted) break;
-          doneUnits++;
-          update(Math.round((doneUnits / totalUnits) * 100), this._t("WAIFU.Progress.CleaningWalls"), `${sc.name} (-${sc.redundantWallIds.length})`);
-          await yieldToUi();
-          const removed = await cleanupRedundantWalls(sc.id, sc.redundantWallIds);
-          if (removed > 0) cleanedWalls.push({ sceneId: sc.id, wallIds: sc.redundantWallIds });
-        }
-        if (autoUuids.length && !signal.aborted) {
-          const baseDone = doneUnits;
-          await batchPatchUuidOccurrences(
-            autoUuids.map((occurrence) => ({
-              occurrence,
-              action: {
-                mode: "replace",
-                newUuid: occurrence.bestCandidate.uuid,
-                newLabel:
-                  this._updateUuidLabel && occurrence.reason !== "missing-anchor"
-                    ? occurrence.bestCandidate.name
-                    : undefined
-              }
-            })),
-            {
-              signal,
-              onProgress: ({ current, total, occurrence }) => {
-                const pct = Math.round(((baseDone + current) / totalUnits) * 100);
-                update(pct, this._t("WAIFU.Progress.PatchingUuids"), `${occurrence.rootDocName} · ${occurrence.rawUuid} (${current}/${total})`);
-              },
-              onPatched: (op) => patchedUuidIds.push(op.occurrence.id)
-            }
-          );
-          doneUnits += autoUuids.length;
-        }
-        if (orphanSettings.length && !signal.aborted) {
-          const baseDone = doneUnits;
-          const keys = orphanSettings.map((s) => s.key);
-          await deleteWorldSettingsBatch(keys, {
-            signal,
-            onProgress: ({ current, total, key }) => {
-              const pct = Math.round(((baseDone + current) / totalUnits) * 100);
-              update(pct, this._t("WAIFU.Progress.DeletingSettings"), `${key} (${current}/${total})`);
-            },
-            onDeleted: (key) => deletedSettingKeys.push(key)
-          });
-          doneUnits += orphanSettings.length;
-        }
-        for (const grp of orphanFlagGroups) {
-          if (signal.aborted) break;
-          doneUnits++;
-          const removed = await deleteFlagGroup(grp, {
-            signal,
-            onProgress: ({ current, total, target }) => {
-              const pct = Math.round((doneUnits / totalUnits) * 100);
-              update(pct, this._t("WAIFU.Progress.DeletingFlags"), `${grp.namespace} · ${target?.docName || ""} (${current}/${total})`);
-            }
-          });
-          if (removed > 0) deletedFlagGroupIds.push(grp.id);
-        }
-        update(100, this._t("WAIFU.Progress.Finalizing"), "");
-      }
-    );
-
-    if (convertedSlots.length) reconcileConvertedAssets(this._report, convertedSlots);
-    if (cleanedWalls.length) reconcileCleanedWalls(this._report, cleanedWalls);
-    if (patchedUuidIds.length) reconcileResolvedUuids(this._report, patchedUuidIds);
-    if (deletedSettingKeys.length) reconcileDeletedSettings(this._report, deletedSettingKeys);
-    if (deletedFlagGroupIds.length) reconcileDeletedFlagGroups(this._report, deletedFlagGroupIds);
-    await this.#commitLocalMutation();
+    await runCleanupAllOrphans(this, this.#commitFn);
   }
 
   static #onBackupStorage() {
@@ -3054,55 +1356,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
 
   static async #onRestoreBackup() {
     if (this._busy) return;
-    const picked = await this._pickJsonFile();
-    if (!picked?.text) return;
-
-    let payload;
-    try {
-      payload = parseBackupPayload(picked.text);
-    } catch (error) {
-      ui.notifications.error(error?.message || "Invalid backup JSON");
-      return;
-    }
-
-    const res = await this._confirmAction(
-      this._t("WAIFU.Dialogs.ConfirmRestoreBackup", {
-        settings: payload.settings.length,
-        flags: payload.flagsMeta.length,
-        scenes: payload.sceneMedia.length,
-        walls: payload.deletedWalls.reduce((sum, e) => sum + (e.walls?.length ?? 0), 0)
-      })
-    );
-    if (!res?.confirmed) return;
-
-    const stageLabel = this._t("WAIFU.Progress.RestoringBackup");
-    const result = await this._runBusyTask(
-      {
-        label: stageLabel,
-        detail: picked.name || "",
-        initialPercent: 5,
-        cancellable: true
-      },
-      async ({ signal, update }) =>
-        restoreBackupPayload(payload, {
-          signal,
-          onProgress: ({ current, total, label }) => {
-            const pct = total > 0 ? Math.round((current / total) * 100) : 100;
-            update(pct, stageLabel, `${label || ""} (${current}/${total})`);
-          }
-        })
-    );
-    ui.notifications.info(
-      this._t("WAIFU.Notifications.BackupRestored", {
-        settings: result.restoredSettings,
-        flags: result.restoredFlags,
-        scenes: result.restoredScenes,
-        walls: result.restoredWalls
-      })
-    );
-    for (const err of result.errors) {
-      ui.notifications.warn(err);
-    }
+    await runRestoreBackup(this);
   }
 
   static async #onCompareReportFile() {
@@ -3126,14 +1380,6 @@ export class WaifuAuditApp extends WaifuBaseApp {
     this.render({ parts: ["main"] });
   }
 
-  #reconcileIgnoreChange(category, ids, added) {
-    if (!this._report) return;
-    if (category === "scenes") reconcileSceneIgnore(this._report, ids, added);
-    else if (category === "settings") reconcileSettingIgnore(this._report, ids, added);
-    else if (category === "flags") reconcileFlagIgnore(this._report, ids, added);
-    else if (category === "uuids") reconcileUuidIgnore(this._report, ids, added);
-  }
-
   static async #onToggleIgnoreItem(_event, target) {
     if (this._busy) return;
     const { ignoreCategory, ignoreId } = target.dataset;
@@ -3149,91 +1395,17 @@ export class WaifuAuditApp extends WaifuBaseApp {
   }
 
   static async #onManageIgnoreRules() {
-    const rules = readIgnoreRules();
-    const entries = [
-      ...rules.scenes.map((id) => ({ category: "scenes", id, label: `Scene: ${id}` })),
-      ...rules.settings.map((id) => ({ category: "settings", id, label: `Setting: ${id}` })),
-      ...rules.flags.map((id) => ({ category: "flags", id, label: `Flags: ${id}` })),
-      ...rules.uuids.map((id) => ({ category: "uuids", id, label: `@UUID: ${id}` }))
-    ];
-    if (!entries.length) {
-      ui.notifications.info(this._t("WAIFU.Notifications.NothingToFix"));
-      return;
-    }
-
-    const rowsHtml = entries
-      .map(
-        (e) =>
-          `<div class="waifu-modal-row" data-ign-row>
-            <span class="waifu-mono waifu-ellipsis">${escapeHtml(e.label)}</span>
-            <button type="button" class="waifu-btn is-sm" data-unignore-cat="${escapeHtml(e.category)}" data-unignore-id="${escapeHtml(e.id)}">${escapeHtml(this._t("WAIFU.Ignore.Unignore"))}</button>
-          </div>`
-      )
-      .join("");
-
-    const unignored = [];
-    await this._openDialog({
-      window: { title: this._t("WAIFU.Ignore.ManageTitle") },
-      content: `<div class="waifu-modal-list" data-ignore-manager>${rowsHtml}</div>`,
-      render: (arg1, arg2) => {
-        const root = this._getDialogRoot(arg1, arg2);
-        const list = root?.querySelector("[data-ignore-manager]");
-        list?.addEventListener("click", async (ev) => {
-          const btn = ev.target.closest("[data-unignore-cat]");
-          if (!btn) return;
-          const cat = btn.dataset.unignoreCat;
-          const id = btn.dataset.unignoreId;
-          await toggleIgnoreRule(cat, id);
-          unignored.push({ cat, id });
-          btn.closest("[data-ign-row]")?.remove();
-        });
-      },
-      buttons: [{ action: "close", label: game.i18n.localize("Close"), default: true }],
-      rejectClose: false
-    });
-
-    if (unignored.length) {
-      for (const entry of unignored) {
-        this.#reconcileIgnoreChange(entry.cat, entry.id, false);
-      }
-      await this.#commitLocalMutation();
-    }
+    await manageIgnoreRulesDialog(
+      this,
+      (cat, id, added) => this.#reconcileIgnoreChange(cat, id, added),
+      this.#commitFn
+    );
   }
 
   static async #onArchiveChatMessages() {
     if (!this._report?.extras?.chatMessagesCount || this._busy) return;
     const total = this._report.extras.chatMessagesCount;
-    const res = await this._openDialog({
-      window: { title: this._t("WAIFU.Extras.BtnPruneChat") },
-      content: `
-        <div style="display:grid;gap:8px;">
-          <p>${escapeHtml(this._t("WAIFU.Dialogs.ConfirmPruneChat", { total }))}</p>
-          <label class="waifu-settings-field">
-            <span>${escapeHtml(this._t("WAIFU.Dialogs.KeepMessagesLabel"))}</span>
-            <input type="number" name="keepLast" min="0" max="${total}" value="${Math.min(100, total)}">
-          </label>
-          <label class="waifu-settings-field is-check">
-            <input type="checkbox" name="exportFirst" checked>
-            <span>${escapeHtml(this._t("WAIFU.Dialogs.ExportChatArchiveLabel"))}</span>
-          </label>
-        </div>
-      `,
-      buttons: [
-        {
-          action: "confirm",
-          label: game.i18n.localize("Confirm"),
-          icon: "fa-solid fa-check",
-          default: true,
-          callback: (_ev, btn) => ({
-            confirmed: true,
-            keepLast: Math.max(0, Number(btn.form?.elements?.keepLast?.value) || 0),
-            exportFirst: Boolean(btn.form?.elements?.exportFirst?.checked)
-          })
-        },
-        { action: "cancel", label: game.i18n.localize("Cancel"), callback: () => ({ confirmed: false }) }
-      ],
-      rejectClose: false
-    });
+    const res = await archiveChatDialog(this, total);
     if (!res?.confirmed) return;
 
     const out = await this._runBusyTask(
@@ -3293,11 +1465,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
   static #onExportHtml() {
     if (!this._report) return;
     const { theme, accent } = this._getAppearance();
-    const html = formatReportHtml(this._report, {
-      lang: this._getLang(),
-      theme,
-      accent
-    });
+    const html = formatReportHtml(this._report, { lang: this._getLang(), theme, accent });
     const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
     const filename = `waifu-audit-${this._report.meta.worldId}-${stamp}.html`;
     foundry.utils.saveDataToFile(html, "text/html", filename);
@@ -3336,13 +1504,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
     const html = formatReportJournalHtml(this._report, lang);
     const entry = await JournalEntry.create({
       name: title,
-      pages: [
-        {
-          name: "Audit Report",
-          type: "text",
-          text: { content: html, format: 1 }
-        }
-      ]
+      pages: [{ name: "Audit Report", type: "text", text: { content: html, format: 1 } }]
     });
     ui.notifications.info(this._t("WAIFU.Notifications.JournalCreated", { name: title }));
     entry?.sheet?.render(true);
@@ -3370,32 +1532,22 @@ export class WaifuAuditApp extends WaifuBaseApp {
     const kind = target.dataset.selectKind;
     if (!kind || !this._selection[kind]?.size) return;
 
-    let ignoreCategory = kind;
     let ids = [];
     let previewLines = [];
-
     if (kind === "settings") {
-      const selected = this.#getAllReportSettings().filter(
-        (s) => this._selection.settings.has(s.key) && !s.isIgnored
-      );
+      const selected = this.#getAllReportSettings().filter((s) => this._selection.settings.has(s.key) && !s.isIgnored);
       ids = selected.map((s) => s.key);
       previewLines = selected.map((s) => `${s.key} (${s.formattedSize})`);
     } else if (kind === "flags") {
-      const selected = this.#getAllReportFlagGroups().filter(
-        (g) => this._selection.flags.has(g.id) && !g.isIgnored
-      );
+      const selected = this.#getAllReportFlagGroups().filter((g) => this._selection.flags.has(g.id) && !g.isIgnored);
       ids = [...new Set(selected.map((g) => g.namespace))];
       previewLines = selected.map((g) => `${g.namespace} (${g.docCount} docs)`);
     } else if (kind === "uuids") {
-      const selected = this.#getAllReportUuids().filter(
-        (u) => this._selection.uuids.has(u.id) && !u.isIgnored
-      );
+      const selected = this.#getAllReportUuids().filter((u) => this._selection.uuids.has(u.id) && !u.isIgnored);
       ids = selected.map((u) => u.id);
       previewLines = selected.map((u) => `${u.rootDocName}: ${u.rawUuid}`);
     } else if (kind === "scenes") {
-      const selected = this.#getAllReportScenes().filter(
-        (s) => this._selection.scenes.has(s.id) && !s.isIgnored
-      );
+      const selected = this.#getAllReportScenes().filter((s) => this._selection.scenes.has(s.id) && !s.isIgnored);
       ids = selected.map((s) => s.id);
       previewLines = selected.map((s) => s.name);
     }
@@ -3414,18 +1566,18 @@ export class WaifuAuditApp extends WaifuBaseApp {
     const changed = await this._runBusyTask(
       {
         label: this._t("WAIFU.Progress.UpdatingIgnoreRules"),
-        detail: `${ids.length} (${ignoreCategory})`,
+        detail: `${ids.length} (${kind})`,
         initialPercent: 35,
         cancellable: false
       },
       async ({ update }) => {
-        const count = await setIgnoreRules(ignoreCategory, ids, true);
+        const count = await setIgnoreRules(kind, ids, true);
         update(100, this._t("WAIFU.Progress.UpdatingIgnoreRules"), `${count}`);
         return count;
       }
     );
     if (changed > 0) {
-      this.#reconcileIgnoreChange(ignoreCategory, ids, true);
+      this.#reconcileIgnoreChange(kind, ids, true);
     }
     this._selection[kind].clear();
     ui.notifications.info(this._t("WAIFU.Notifications.IgnoreBatchAdded", { count: changed || ids.length }));
@@ -3434,41 +1586,41 @@ export class WaifuAuditApp extends WaifuBaseApp {
 
   static async #onDeleteSelectedSettings() {
     if (!this._report || this._busy || !this._selection.settings.size) return;
-    const selected = this.#getAllReportSettings().filter((s) =>
-      this._selection.settings.has(s.key)
-    );
+    const selected = this.#getAllReportSettings().filter((s) => this._selection.settings.has(s.key));
     if (!selected.length) return;
     const totalBytes = selected.reduce((sum, s) => sum + (Number(s.bytes) || 0), 0);
-    await this.#runSettingsDeletion(
+    await runSettingsDeletion(
+      this,
       selected,
       this._t("WAIFU.Dialogs.ConfirmDeleteSelectedSettings", {
         count: selected.length,
         size: formatBytes(totalBytes)
-      })
+      }),
+      this.#commitFn
     );
   }
 
   static async #onDeleteSelectedFlagGroups() {
     if (!this._report || this._busy || !this._selection.flags.size) return;
-    const selected = this.#getAllReportFlagGroups().filter((g) =>
-      this._selection.flags.has(g.id)
-    );
+    const selected = this.#getAllReportFlagGroups().filter((g) => this._selection.flags.has(g.id));
     if (!selected.length) return;
     const totalEntries = selected.reduce((sum, g) => sum + (Number(g.docCount) || 0), 0);
     const totalBytes = selected.reduce((sum, g) => sum + (Number(g.bytes) || 0), 0);
-    await this.#runFlagGroupsDeletion(
+    await runFlagGroupsDeletion(
+      this,
       selected,
       this._t("WAIFU.Dialogs.ConfirmDeleteSelectedFlagGroups", {
         count: selected.length,
         entries: totalEntries,
         size: formatBytes(totalBytes)
-      })
+      }),
+      this.#commitFn
     );
   }
 
   static async #onReplaceSelectedUuids() {
     if (!this._report || this._busy || !this._selection.uuids.size) return;
-    const selected = this.#getAllReportUuids().filter((u) => this._selection.uuids.has(u.id));
+    const selected = this.#getAllReportUuids().filter((u) => this._selection.uuids.has(u.id) && canReplace(u));
     const choices = this.#uuidChoices();
     const operations = [];
     for (const occurrence of selected) {
@@ -3504,7 +1656,7 @@ export class WaifuAuditApp extends WaifuBaseApp {
     );
     if (!res?.confirmed) return;
 
-    await this.#runUuidBatchPatch(operations, { fromSelection: true });
+    await runUuidBatchPatch(this, operations, { fromSelection: true, onCommit: this.#commitFn });
   }
 
   static async #onUnlinkSelectedUuids() {
@@ -3518,17 +1670,16 @@ export class WaifuAuditApp extends WaifuBaseApp {
     );
     if (!res?.confirmed) return;
 
-    await this.#runUuidBatchPatch(
+    await runUuidBatchPatch(
+      this,
       selected.map((occurrence) => ({ occurrence, action: { mode: "unlink" } })),
-      { fromSelection: true }
+      { fromSelection: true, onCommit: this.#commitFn }
     );
   }
 
   static async #onConvertSelectedScenesWebp() {
     if (!this._report || this._busy || !this._selection.scenes.size) return;
-    const selectedScenes = this.#getAllReportScenes().filter((s) =>
-      this._selection.scenes.has(s.id)
-    );
+    const selectedScenes = this.#getAllReportScenes().filter((s) => this._selection.scenes.has(s.id));
     const assets = selectedScenes.flatMap((scene) =>
       (scene.assets ?? [])
         .filter((asset) => asset.canAutoConvert)
@@ -3538,38 +1689,36 @@ export class WaifuAuditApp extends WaifuBaseApp {
       ui.notifications.info(this._t("WAIFU.Notifications.NothingToFix"));
       return;
     }
-
     const previewLines = [...new Set(assets.map((a) => `${a.sceneName}: ${a.src}`))];
     const res = await this._confirmAction(
       this._t("WAIFU.Dialogs.ConfirmWebpBatch", { count: assets.length }),
       { previewLines }
     );
     if (!res?.confirmed) return;
-
-    await this.#runWebpConversion(assets);
+    await runWebpConversion(this, assets, this.#commitFn);
   }
 
   static async #onDedupeSelectedScenesWalls() {
     if (!this._report || this._busy || !this._selection.scenes.size) return;
     const selected = this.#getAllReportScenes().filter((s) => this._selection.scenes.has(s.id));
-    await this.#runScenesWallCleanup(selected, "redundant");
+    await runScenesWallCleanup(this, selected, "redundant", this.#commitFn);
   }
 
   static async #onDedupeSelectedScenesNearWalls() {
     if (!this._report || this._busy || !this._selection.scenes.size) return;
     const selected = this.#getAllReportScenes().filter((s) => this._selection.scenes.has(s.id));
-    await this.#runScenesWallCleanup(selected, "near");
+    await runScenesWallCleanup(this, selected, "near", this.#commitFn);
   }
 
   static async #onCleanSelectedScenesTokens() {
     if (!this._report || this._busy || !this._selection.scenes.size) return;
     const selected = this.#getAllReportScenes().filter((s) => this._selection.scenes.has(s.id));
-    await this.#runScenesOrphanTokenCleanup(selected);
+    await runScenesOrphanTokenCleanup(this, selected, this.#commitFn);
   }
 
   static async #onDisableSelectedScenesLightAnims() {
     if (!this._report || this._busy || !this._selection.scenes.size) return;
     const selected = this.#getAllReportScenes().filter((s) => this._selection.scenes.has(s.id));
-    await this.#runScenesDisableLightAnims(selected);
+    await runScenesDisableLightAnims(this, selected, this.#commitFn);
   }
 }

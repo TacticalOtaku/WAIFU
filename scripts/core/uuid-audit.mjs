@@ -39,7 +39,7 @@ const KNOWN_DOC_TYPES = new Set([
 const BARE_UUID_REGEX =
   /^(?:Compendium\.[^.\s]+\.[^.\s]+\.[A-Za-z]+(?:\.[^.\s]+)+|(?:Actor|ActiveEffect|Cards|Item|JournalEntry|JournalEntryPage|Macro|Playlist|RollTable|Scene)\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_.-]+)*)$/;
 
-const UUID_KEY_HINT_REGEX = /(uuid|link|target|entry|page|actor|journal|loreframe|relat|connect|ref)/i;
+const UUID_KEY_HINT_REGEX = /(uuid|link|target|entry|page|actor|journal|loreframe|relat|connect|ref|origin)/i;
 
 /**
  * Parse a Foundry UUID string structurally without requiring runtime globals.
@@ -117,10 +117,11 @@ export function parseFoundryUuid(rawUuid, relativeParentUuid = null) {
 
   if (parts[0] === "Compendium") {
     // Compendium.<scope>.<pack>.<DocType>.<id>[.<SubType>.<subId>...]
-    // Legacy v10-style Compendium.<scope>.<pack>.<id> also has >= 4 parts
+    // Legacy v10-style Compendium.<scope>.<pack>.<id> has 4 parts without a DocType segment.
     if (parts.length < 4) {
       return {
         validSyntax: false,
+        legacyFormat: false,
         rawUuid: trimmed,
         baseUuid,
         anchor,
@@ -135,6 +136,7 @@ export function parseFoundryUuid(rawUuid, relativeParentUuid = null) {
     const packId = `${parts[1]}.${parts[2]}`;
     const rest = parts.slice(3);
     const hasDocType = KNOWN_DOC_TYPES.has(rest[0]);
+    const legacyFormat = !hasDocType;
     let targetDocType = null;
     if (hasDocType && rest.length >= 2) {
       targetDocType = rest.length >= 4 && KNOWN_DOC_TYPES.has(rest[rest.length - 2])
@@ -145,7 +147,8 @@ export function parseFoundryUuid(rawUuid, relativeParentUuid = null) {
       rest.length >= 4 && hasDocType ? `Compendium.${packId}.${rest[0]}.${rest[1]}` : null;
 
     return {
-      validSyntax: true,
+      validSyntax: !legacyFormat,
+      legacyFormat,
       rawUuid: trimmed,
       baseUuid,
       anchor,
@@ -215,7 +218,7 @@ function stripTags(html) {
     .trim();
 }
 
-const LOREFRAME_OPEN_REGEX = /<([a-z][a-z0-9-]*)\b[^>]*\bdata-loreframe-template=(["'])([^"']+)\2[^>]*>/gi;
+const LOREFRAME_OPEN_REGEX = /<([a-z][a-z0-9-]*)\b[^>]*\bdata-loreframe-(?:template|pin-uuid)=(["'])([^"']+)\2[^>]*>/gi;
 
 /**
  * Find character spans `[start, end, templateId]` for all Loreframe blocks in an HTML string.
@@ -223,7 +226,7 @@ const LOREFRAME_OPEN_REGEX = /<([a-z][a-z0-9-]*)\b[^>]*\bdata-loreframe-template
  * @returns {Array<{ start: number, end: number, templateId: string }>}
  */
 export function findLoreframeBlockSpans(html) {
-  if (typeof html !== "string" || !html.includes("data-loreframe-template")) return [];
+  if (typeof html !== "string" || (!html.includes("data-loreframe-template") && !html.includes("data-loreframe-pin-uuid"))) return [];
   const spans = [];
   LOREFRAME_OPEN_REGEX.lastIndex = 0;
   let match;
@@ -432,10 +435,7 @@ export function collectUuidOccurrences(worldDocs) {
             (span) => ref.index >= span.start && ref.index < span.end
           );
           const isLoreframe = isPathLoreframe || Boolean(blockSpan);
-          const sourceCategory =
-            isLoreframe || (baseCategory === "journal" && isFlags)
-              ? "loreframe"
-              : baseCategory;
+          const sourceCategory = isLoreframe ? "loreframe" : baseCategory;
           const parsed = parseFoundryUuid(ref.rawUuid, relativeParentUuid);
           occurrences.push({
             id: `${targetUuid}::${pathText}::${ref.index}::${ref.rawUuid}`,
@@ -539,6 +539,27 @@ export function collectUuidOccurrences(worldDocs) {
           ["flags", item.flags]
         ]
       });
+
+      for (const effect of item.effects ?? []) {
+        const eUuid = effect.uuid ?? `${iUuid}.ActiveEffect.${effect.id}`;
+        scanTarget({
+          rootDocType: "Actor",
+          rootDocId: actor.id,
+          rootDocName: actor.name || actor.id,
+          rootUuid: aUuid,
+          targetDocType: "ActiveEffect",
+          targetDocId: effect.id,
+          targetDocName: effect.name || effect.id,
+          targetUuid: eUuid,
+          relativeParentUuid: iUuid,
+          baseCategory: "actor",
+          branches: [
+            ["description", effect.description],
+            ["system", effect.system],
+            ["flags", effect.flags]
+          ]
+        });
+      }
     }
 
     for (const effect of actor.effects ?? []) {
@@ -556,6 +577,7 @@ export function collectUuidOccurrences(worldDocs) {
         baseCategory: "actor",
         branches: [
           ["description", effect.description],
+          ["system", effect.system],
           ["flags", effect.flags]
         ]
       });
@@ -580,6 +602,27 @@ export function collectUuidOccurrences(worldDocs) {
         ["flags", item.flags]
       ]
     });
+
+    for (const effect of item.effects ?? []) {
+      const eUuid = effect.uuid ?? `${iUuid}.ActiveEffect.${effect.id}`;
+      scanTarget({
+        rootDocType: "Item",
+        rootDocId: item.id,
+        rootDocName: item.name || item.id,
+        rootUuid: iUuid,
+        targetDocType: "ActiveEffect",
+        targetDocId: effect.id,
+        targetDocName: effect.name || effect.id,
+        targetUuid: eUuid,
+        relativeParentUuid: iUuid,
+        baseCategory: "actor",
+        branches: [
+          ["description", effect.description],
+          ["system", effect.system],
+          ["flags", effect.flags]
+        ]
+      });
+    }
   }
 
   for (const table of worldDocs?.tables ?? []) {
@@ -610,7 +653,7 @@ export function collectUuidOccurrences(worldDocs) {
         rootUuid: tUuid,
         targetDocType: "TableResult",
         targetDocId: res.id,
-        targetDocName: res.name || res.text || res.id,
+        targetDocName: res.name || res.id,
         targetUuid: rUuid,
         relativeParentUuid: tUuid,
         baseCategory: "other",
@@ -698,6 +741,36 @@ export function collectUuidOccurrences(worldDocs) {
         ]
       });
     }
+  }
+
+  for (const bm of worldDocs?.bookmarks ?? []) {
+    if (!bm?.uuid) continue;
+    const parsed = parseFoundryUuid(bm.uuid, null);
+    const fieldPath = bm.fieldPath || "loreframe.bookmarks";
+    occurrences.push({
+      id: `Setting.loreframe.bookmarks::${fieldPath}::${bm.uuid}`,
+      rootDocType: "Setting",
+      rootDocId: "loreframe.bookmarks",
+      rootDocName: "Loreframe Bookmarks",
+      rootUuid: "Setting.loreframe.bookmarks",
+      sourceDocType: "Setting",
+      targetDocId: "loreframe.bookmarks",
+      targetDocName: "loreframe.bookmarks",
+      targetUuid: "Setting.loreframe.bookmarks",
+      fieldPath,
+      pathSegments: [],
+      sourceCategory: "loreframe",
+      isLoreframe: true,
+      loreframeTemplate: "bookmarks",
+      readOnly: true,
+      syntax: "loreframe-bookmark",
+      rawMatch: bm.uuid,
+      index: 0,
+      rawUuid: bm.uuid,
+      label: bm.label || "",
+      ...parsed,
+      targetDocType: bm.docType || parsed.targetDocType
+    });
   }
 
   return occurrences;
@@ -831,8 +904,53 @@ export function searchUuidCatalog(query, catalog = [], options = {}) {
  */
 export async function auditUuidReferences(worldDocs, hooks) {
   const occurrences = collectUuidOccurrences(worldDocs);
+  const docCache = new Map();
   const resolveCache = new Map();
   const anchorCache = new Map();
+  const pendingDocs = new Map();
+  const pendingExists = new Map();
+  const useDocResolver = typeof hooks?.resolveDocument === "function";
+
+  const checkExists = async (uuid) => {
+    if (resolveCache.has(uuid)) return resolveCache.get(uuid);
+    if (useDocResolver) {
+      if (!pendingDocs.has(uuid)) {
+        pendingDocs.set(
+          uuid,
+          Promise.resolve()
+            .then(() => hooks.resolveDocument(uuid))
+            .then((doc) => {
+              docCache.set(uuid, doc ?? null);
+              const exists = Boolean(doc);
+              resolveCache.set(uuid, exists);
+              return exists;
+            })
+            .catch(() => {
+              docCache.set(uuid, null);
+              resolveCache.set(uuid, false);
+              return false;
+            })
+            .finally(() => pendingDocs.delete(uuid))
+        );
+      }
+      return pendingDocs.get(uuid);
+    }
+    if (!pendingExists.has(uuid)) {
+      pendingExists.set(
+        uuid,
+        Promise.resolve()
+          .then(() => hooks.resolveUuid(uuid))
+          .then((ok) => {
+            const exists = Boolean(ok);
+            resolveCache.set(uuid, exists);
+            return exists;
+          })
+          .finally(() => pendingExists.delete(uuid))
+      );
+    }
+    return pendingExists.get(uuid);
+  };
+
   // Ranking depends only on the requested document type and normalized label.
   const rankings = new Map();
   const candidatesFor = (occ) => {
@@ -858,6 +976,28 @@ export async function auditUuidReferences(worldDocs, hooks) {
     }
   };
 
+  const uniqueUuidsToProbe = new Set();
+  for (const occ of occurrences) {
+    if (!occ.validSyntax) continue;
+    if (occ.isCompendium && occ.packId && hooks?.hasPack && !hooks.hasPack(occ.packId)) continue;
+    uniqueUuidsToProbe.add(occ.resolvedUuid);
+  }
+  const concurrency = Math.max(1, Number(hooks?.concurrency) || 6);
+  if (concurrency > 1 && uniqueUuidsToProbe.size > 1) {
+    const probeList = [...uniqueUuidsToProbe];
+    let probeCursor = 0;
+    const probeWorker = async () => {
+      while (probeCursor < probeList.length) {
+        hooks?.signal?.throwIfAborted?.();
+        const nextUuid = probeList[probeCursor++];
+        await checkExists(nextUuid);
+      }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(concurrency, probeList.length) }, () => probeWorker())
+    );
+  }
+
   let lastYield = performance.now();
   for (const occ of occurrences) {
     if (hooks?.signal) {
@@ -871,7 +1011,7 @@ export async function auditUuidReferences(worldDocs, hooks) {
       const candidates = candidatesFor(occ);
       pushBroken({
         ...occ,
-        reason: "malformed",
+        reason: occ.legacyFormat ? "legacy-format" : "malformed",
         severity: "warning",
         candidates,
         bestCandidate: candidates[0] ?? null
@@ -891,17 +1031,17 @@ export async function auditUuidReferences(worldDocs, hooks) {
       continue;
     }
 
-    let exists = resolveCache.get(occ.resolvedUuid);
-    if (exists === undefined) {
-      exists = Boolean(await hooks.resolveUuid(occ.resolvedUuid));
-      resolveCache.set(occ.resolvedUuid, exists);
-    }
+    const exists = await checkExists(occ.resolvedUuid);
     if (exists) {
       if (occ.anchor && typeof hooks?.resolveAnchor === "function") {
         const anchorKey = `${occ.resolvedUuid}#${occ.anchor}`;
         let anchorCheck = anchorCache.get(anchorKey);
         if (anchorCheck === undefined) {
-          anchorCheck = await hooks.resolveAnchor(occ.resolvedUuid, occ.anchor);
+          anchorCheck = await hooks.resolveAnchor(
+            occ.resolvedUuid,
+            occ.anchor,
+            useDocResolver ? docCache.get(occ.resolvedUuid) : undefined
+          );
           anchorCache.set(anchorKey, anchorCheck);
         }
         const isInvalid =
@@ -933,11 +1073,7 @@ export async function auditUuidReferences(worldDocs, hooks) {
 
     let reason = "missing-document";
     if (occ.parentUuid) {
-      let parentExists = resolveCache.get(occ.parentUuid);
-      if (parentExists === undefined) {
-        parentExists = Boolean(await hooks.resolveUuid(occ.parentUuid));
-        resolveCache.set(occ.parentUuid, parentExists);
-      }
+      const parentExists = await checkExists(occ.parentUuid);
       if (parentExists) reason = "missing-embedded";
     }
 
@@ -983,10 +1119,11 @@ export function summarizeUuidAudit(
   );
 
   const exactMatchCount = sortedBroken.filter(
-    (item) => item.bestCandidate?.confidence === "exact"
+    (item) => !item.readOnly && item.bestCandidate?.confidence === "exact"
   ).length;
   const autoMatchCount = sortedBroken.filter(
     (item) =>
+      !item.readOnly &&
       item.bestCandidate &&
       (item.bestCandidate.confidence === "exact" ||
         (Number(item.bestCandidate.score) || 0) >= safeMinConfidence)
@@ -1088,8 +1225,14 @@ export function applyPatchAtPath(rootValue, pathSegments, ref, action) {
   const patched = patchStringUuidReference(current, ref, action);
   if (patched === current) return rootValue;
 
-  const cloned = structuredClone(rootValue);
-  const cursor = pathSegments.slice(0, -1).reduce((obj, key) => obj[key], cloned);
+  const cloned = Array.isArray(rootValue) ? [...rootValue] : { ...rootValue };
+  let cursor = cloned;
+  for (let i = 0; i < pathSegments.length - 1; i += 1) {
+    const key = pathSegments[i];
+    const next = cursor[key];
+    cursor[key] = Array.isArray(next) ? [...next] : { ...next };
+    cursor = cursor[key];
+  }
   const leafKey = pathSegments.at(-1);
   if (ref.syntax === "bare-uuid" && action.mode === "unlink") {
     if (Array.isArray(cursor) && typeof leafKey === "number") cursor.splice(leafKey, 1);

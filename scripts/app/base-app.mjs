@@ -219,8 +219,8 @@ export class WaifuBaseApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this._abortController?.abort();
   }
 
-  _getDialogRoot(arg1, arg2) {
-    return arg1?.element ?? arg2?.element ?? (arg1 instanceof HTMLElement ? arg1 : null);
+  _getDialogRoot(_event, dialog) {
+    return dialog?.element ?? null;
   }
 
   async _openDialog(config = {}) {

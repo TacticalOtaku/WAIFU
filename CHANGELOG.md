@@ -1,5 +1,46 @@
 # Changelog
 
+## 2.0.0
+
+### Breaking Changes
+
+- Raised minimum compatibility to Foundry VTT `14.371` (maximum `14`) and declared `dnd5e` `6.1.2` in the module manifest.
+- Updated saved and exported audit reports to `schemaVersion: 3`. Reports no longer store `scenes.allItems`, `flags.items`, or `settings.allItems` (replaced by `settings.stateSummary`). Existing saved reports migrate automatically on read.
+- Removed pre-v14 fallbacks for top-level scene backgrounds/foregrounds and old `ActiveEffect` `changes` paths.
+
+### Added
+
+- Checks scene thumbnails (`Scene.thumb`), level fog images (`Level.fog.src`, read-only), and `JournalEntryPage` media (`image`, `pdf`, and `video`) for missing files. PDF pages use header-only checks.
+- Flags legacy 4-part v10 `Compendium.<scope>.<pack>.<id>` references with a `legacy-format` warning.
+- Scans world `Item` effects, embedded `Item` effects, `Actor` effect origins, nested flags on effects, region behaviors, and token deltas, and Loreframe pin blocks in journals.
+- Checks `loreframe.bookmarks` in read-only mode when Loreframe is active and hides edit actions for read-only bookmark rows.
+
+### Changed
+
+- Replaced deprecated deletion and replacement update keys with Foundry 14 data operators, moved effect cleanup to `ActiveEffect` V2 `system.changes`, and updated the Settings sidebar button placement for Foundry `14.371`.
+- Duplicate wall detection now compares one-way wall direction (flipping left/right for reversed segments), door state, door sound, threshold settings, and v14 levels.
+- Exported Markdown, HTML, and Journal reports now show truncation notes when long tables are shortened.
+- Matched standalone HTML report styling to the current interface colors and fonts.
+
+### Fixed
+
+- Fixed compendium link cleanup in the Actors & Items audit so short IDs no longer collide with longer IDs sharing the same prefix.
+- Fixed double-counting oversized non-WebP images in the severity overview table and duplicate byte totals for reused scene textures.
+- Fixed chat pruning with `keepLast: 0` (previously fell back to `100`).
+- Fixed partial failures when deleting a flag group so untouched documents remain in the report.
+- Fixed manual replacement of missing `#anchor` links so custom link labels stay intact.
+- Fixed progress text during WebP conversion and backup restores, and fixed largest-resolution comparisons across uneven aspect ratios.
+
+### Performance
+
+- Added document caching, lookup deduplication, and bounded concurrency during `@UUID` scans.
+- Compacted stored world audit reports and batched level and tile updates per scene during WebP conversion.
+- Reduced unnecessary data cloning when reading world snapshots and patching nested UUID references.
+
+### Removed
+
+- Removed unused localization strings, unused theme tokens and styles, and legacy pre-v14 compatibility fallbacks.
+
 ## 1.4.0
 
 ### Interface

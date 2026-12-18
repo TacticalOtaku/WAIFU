@@ -147,6 +147,17 @@ export function summarizeSettingsAudit(analyzed = []) {
 
   const orphanedItems = flagged.filter((i) => i.isOrphaned);
   const bloatedItems = flagged.filter((i) => i.isBloated);
+  const stateSummary = {
+    core: { count: 0, bytes: 0 },
+    active: { count: 0, bytes: 0 },
+    inactive: { count: 0, bytes: 0 },
+    orphaned: { count: 0, bytes: 0 }
+  };
+  for (const item of list) {
+    const bucket = Object.hasOwn(stateSummary, item.moduleState) ? item.moduleState : "active";
+    stateSummary[bucket].count += 1;
+    stateSummary[bucket].bytes += Number(item.bytes) || 0;
+  }
 
   return {
     totalSettingsCount: list.length,
@@ -160,7 +171,7 @@ export function summarizeSettingsAudit(analyzed = []) {
     ignoredCount: ignoredItems.length,
     ignoredItems,
     items: flagged,
-    allItems: list.toSorted((a, b) => b.bytes - a.bytes),
+    stateSummary,
     byNamespace
   };
 }
@@ -239,8 +250,7 @@ export function summarizeFlagGroups(groups = [], ignoredGroups = []) {
     bloatedEntriesCount: activeEntries.filter((i) => i.isBloated).length,
     ignoredGroupsCount: sortedIgnored.length,
     ignoredGroups: sortedIgnored,
-    groups: sortedGroups,
-    items: activeEntries.toSorted((a, b) => (Number(b.bytes) || 0) - (Number(a.bytes) || 0))
+    groups: sortedGroups
   };
 }
 

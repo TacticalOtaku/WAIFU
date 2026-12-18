@@ -169,8 +169,40 @@ export function readAuditHistory() {
   }
 }
 
+function compactReport(report) {
+  if (!report || typeof report !== "object") return report;
+  const out = { ...report, schemaVersion: 3 };
+  if (report.scenes && typeof report.scenes === "object" && "allItems" in report.scenes) {
+    const { allItems: _dropScenes, ...restScenes } = report.scenes;
+    out.scenes = restScenes;
+  }
+  if (report.flags && typeof report.flags === "object" && "items" in report.flags) {
+    const { items: _dropFlags, ...restFlags } = report.flags;
+    out.flags = restFlags;
+  }
+  if (report.settings && typeof report.settings === "object" && "allItems" in report.settings) {
+    const { allItems, ...restSettings } = report.settings;
+    if (!restSettings.stateSummary && Array.isArray(allItems) && allItems.length) {
+      const stateSummary = {
+        core: { count: 0, bytes: 0 },
+        active: { count: 0, bytes: 0 },
+        inactive: { count: 0, bytes: 0 },
+        orphaned: { count: 0, bytes: 0 }
+      };
+      for (const item of allItems) {
+        const key = Object.hasOwn(stateSummary, item?.moduleState) ? item.moduleState : "active";
+        stateSummary[key].count += 1;
+        stateSummary[key].bytes += Number(item?.bytes) || 0;
+      }
+      restSettings.stateSummary = stateSummary;
+    }
+    out.settings = restSettings;
+  }
+  return out;
+}
+
 /**
- * Read the last persisted audit report from hidden world settings.
+ * Read the last persisted audit report from hidden world settings, migrating older compact schemas once.
  * @returns {Object | null}
  */
 export function readLastAuditReport() {
@@ -180,9 +212,8 @@ export function readLastAuditReport() {
     if (!raw.generatedAt || !raw.summary || !raw.scenes || !raw.uuids || !raw.settings || !raw.flags) {
       return null;
     }
-    return typeof foundry?.utils?.deepClone === "function"
-      ? foundry.utils.deepClone(raw)
-      : structuredClone(raw);
+    const cloned = foundry.utils.deepClone(raw);
+    return (Number(cloned.schemaVersion) || 0) < 3 ? compactReport(cloned) : cloned;
   } catch {
     return null;
   }
@@ -195,7 +226,7 @@ export function readLastAuditReport() {
  */
 export async function saveLastAuditReport(report) {
   try {
-    const payload = report ? JSON.parse(JSON.stringify(report)) : null;
+    const payload = report ? compactReport(report) : null;
     await game.settings.set(MODULE_ID, LAST_AUDIT_REPORT_SETTING, payload);
     return true;
   } catch (error) {
@@ -215,10 +246,10 @@ async function appendAuditHistorySnapshot(entry) {
   }
 }
 
-function toPlain(value) {
-  if (!value) return value;
-  if (typeof value.toObject === "function") return value.toObject();
-  return value;
+function rawBranch(doc, key) {
+  if (!doc) return undefined;
+  if (doc._source && Object.hasOwn(doc._source, key)) return doc._source[key];
+  return doc[key];
 }
 
 function buildSceneSnapshots() {
@@ -231,22 +262,18 @@ function buildSceneSnapshots() {
         name: level.name || level.id,
         backgroundSrc: level.background?.src || "",
         foregroundSrc: level.foreground?.src || "",
+        fogSrc: level.fog?.src || "",
         width: scene.dimensions?.width || scene.width || 0,
         height: scene.dimensions?.height || scene.height || 0
       });
     }
-
-    const foregroundSrc =
-      typeof scene.foreground === "string"
-        ? scene.foreground
-        : scene.foreground?.src || "";
 
     const tiles = [...(scene.tiles ?? [])].map((tile) => ({
       id: tile.id,
       src: tile.texture?.src || "",
       width: tile.width || 0,
       height: tile.height || 0,
-      levelId: tile.level ?? tile.levels?.[0] ?? null
+      levels: tile.levels ? [...tile.levels] : []
     }));
 
     const walls = [...(scene.walls ?? [])].map((wall) => ({
@@ -256,8 +283,18 @@ function buildSceneSnapshots() {
       sight: wall.sight,
       light: wall.light,
       sound: wall.sound,
-      door: wall.door,
-      elevation: wall.elevation ?? null,
+      dir: Number(wall.dir) || 0,
+      door: Number(wall.door) || 0,
+      ds: Number(wall.ds) || 0,
+      doorSound: wall.doorSound ?? "",
+      threshold: wall.threshold
+        ? {
+            light: wall.threshold.light ?? null,
+            sight: wall.threshold.sight ?? null,
+            sound: wall.threshold.sound ?? null,
+            attenuation: wall.threshold.attenuation ?? null
+          }
+        : null,
       levels: wall.levels ? [...wall.levels] : []
     }));
 
@@ -301,8 +338,9 @@ function buildSceneSnapshots() {
       id: r.id,
       uuid: r.uuid,
       name: r.name || r.id,
-      behaviors: [...(r.behaviors ?? [])].map((b) => toPlain(b) ?? {}),
-      flags: foundry.utils.deepClone(r.flags ?? {})
+      levels: r.levels ? [...r.levels] : [],
+      behaviors: [...(r.behaviors ?? [])].map((b) => b?._source ?? b ?? {}),
+      flags: rawBranch(r, "flags") ?? {}
     }));
 
     snapshots.push({
@@ -310,12 +348,11 @@ function buildSceneSnapshots() {
       uuid: scene.uuid,
       name: scene.name || scene.id,
       active: Boolean(scene.active),
+      thumb: scene.thumb || "",
       width: scene.dimensions?.width || scene.width || 0,
       height: scene.dimensions?.height || scene.height || 0,
-      backgroundSrc: scene.background?.src || "",
-      foregroundSrc,
       weather: scene.weather || "",
-      flags: foundry.utils.deepClone(scene.flags ?? {}),
+      flags: rawBranch(scene, "flags") ?? {},
       levels,
       tiles,
       walls,
@@ -330,7 +367,82 @@ function buildSceneSnapshots() {
   return snapshots;
 }
 
+function collectLoreframeBookmarks() {
+  if (!game.modules?.get?.("loreframe")?.active) return [];
+  let state = null;
+  try {
+    state = game.settings.get("loreframe", "bookmarks");
+  } catch {
+    return [];
+  }
+  const entries = Array.isArray(state?.entries) ? state.entries : [];
+  const results = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    if (!entry || typeof entry !== "object") continue;
+    if (entry.kind === "item" && entry.uuid) {
+      results.push({
+        uuid: entry.uuid,
+        docType: entry.docType || null,
+        label: entry.label || "",
+        fieldPath: `entries[${i}].uuid`
+      });
+    } else if (entry.kind === "folder") {
+      if (entry.uuid) {
+        results.push({
+          uuid: entry.uuid,
+          docType: "Folder",
+          label: entry.name || "",
+          fieldPath: `entries[${i}].uuid`
+        });
+      }
+      if (Array.isArray(entry.collapsedFolders)) {
+        for (let j = 0; j < entry.collapsedFolders.length; j += 1) {
+          const cfUuid = entry.collapsedFolders[j];
+          if (!cfUuid) continue;
+          results.push({
+            uuid: cfUuid,
+            docType: "Folder",
+            label: "",
+            fieldPath: `entries[${i}].collapsedFolders[${j}]`
+          });
+        }
+      }
+    } else if (entry.kind === "stack" && Array.isArray(entry.items)) {
+      for (let j = 0; j < entry.items.length; j += 1) {
+        const sub = entry.items[j];
+        if (!sub?.uuid) continue;
+        results.push({
+          uuid: sub.uuid,
+          docType: sub.docType || null,
+          label: sub.label || "",
+          fieldPath: `entries[${i}].items[${j}].uuid`
+        });
+      }
+    }
+  }
+  return results;
+}
+
 function buildExtendedWorldDocs(sceneSnapshots) {
+  const snapshotEffect = (effect) => ({
+    id: effect.id,
+    uuid: effect.uuid,
+    name: effect.name || effect.id,
+    description: effect.description ?? "",
+    system: rawBranch(effect, "system") ?? {},
+    flags: rawBranch(effect, "flags") ?? {}
+  });
+
+  const snapshotItem = (item) => ({
+    id: item.id,
+    uuid: item.uuid,
+    name: item.name || item.id,
+    system: rawBranch(item, "system") ?? {},
+    flags: rawBranch(item, "flags") ?? {},
+    effects: [...(item.effects ?? [])].map(snapshotEffect)
+  });
+
   const journals = [];
   for (const journal of game.journal ?? []) {
     const pages = [...(journal.pages ?? [])].map((page) => ({
@@ -341,67 +453,44 @@ function buildExtendedWorldDocs(sceneSnapshots) {
         content: page.text?.content ?? "",
         markdown: page.text?.markdown ?? ""
       },
-      system: toPlain(page.system) ?? {},
-      flags: foundry.utils.deepClone(page.flags ?? {})
+      system: rawBranch(page, "system") ?? {},
+      flags: rawBranch(page, "flags") ?? {}
     }));
 
     journals.push({
       id: journal.id,
       uuid: journal.uuid,
       name: journal.name || journal.id,
-      flags: foundry.utils.deepClone(journal.flags ?? {}),
+      flags: rawBranch(journal, "flags") ?? {},
       pages
     });
   }
 
   const actors = [];
   for (const actor of game.actors ?? []) {
-    const items = [...(actor.items ?? [])].map((item) => ({
-      id: item.id,
-      uuid: item.uuid,
-      name: item.name || item.id,
-      system: toPlain(item.system) ?? {},
-      flags: foundry.utils.deepClone(item.flags ?? {})
-    }));
-
-    const effects = [...(actor.effects ?? [])].map((effect) => ({
-      id: effect.id,
-      uuid: effect.uuid,
-      name: effect.name || effect.id,
-      description: effect.description ?? "",
-      flags: foundry.utils.deepClone(effect.flags ?? {})
-    }));
-
     actors.push({
       id: actor.id,
       uuid: actor.uuid,
       name: actor.name || actor.id,
-      system: toPlain(actor.system) ?? {},
-      flags: foundry.utils.deepClone(actor.flags ?? {}),
-      items,
-      effects
+      system: rawBranch(actor, "system") ?? {},
+      flags: rawBranch(actor, "flags") ?? {},
+      items: [...(actor.items ?? [])].map(snapshotItem),
+      effects: [...(actor.effects ?? [])].map(snapshotEffect)
     });
   }
 
-  const items = [...(game.items ?? [])].map((item) => ({
-    id: item.id,
-    uuid: item.uuid,
-    name: item.name || item.id,
-    system: toPlain(item.system) ?? {},
-    flags: foundry.utils.deepClone(item.flags ?? {})
-  }));
+  const items = [...(game.items ?? [])].map(snapshotItem);
 
   const tables = [...(game.tables ?? [])].map((table) => ({
     id: table.id,
     uuid: table.uuid,
     name: table.name || table.id,
     description: table.description ?? "",
-    flags: foundry.utils.deepClone(table.flags ?? {}),
+    flags: rawBranch(table, "flags") ?? {},
     results: [...(table.results ?? [])].map((r) => ({
       id: r.id,
       uuid: r.uuid,
-      name: r.name || r.text || r.id,
-      text: r.text ?? "",
+      name: r.name || r.id,
       description: r.description ?? "",
       documentUuid: r.documentUuid ?? ""
     }))
@@ -412,7 +501,7 @@ function buildExtendedWorldDocs(sceneSnapshots) {
     uuid: macro.uuid,
     name: macro.name || macro.id,
     command: macro.command ?? "",
-    flags: foundry.utils.deepClone(macro.flags ?? {})
+    flags: rawBranch(macro, "flags") ?? {}
   }));
 
   return {
@@ -421,7 +510,8 @@ function buildExtendedWorldDocs(sceneSnapshots) {
     items,
     tables,
     macros,
-    scenes: sceneSnapshots
+    scenes: sceneSnapshots,
+    bookmarks: collectLoreframeBookmarks()
   };
 }
 
@@ -435,6 +525,7 @@ function collectExtraMediaEntries(sceneSnapshots) {
   };
 
   for (const sc of sceneSnapshots) {
+    if (sc.thumb) track("Scene", sc.uuid, sc.name, "thumb", sc.thumb);
     for (const slot of collectSceneImageSlots(sc)) {
       referencedPaths.add(slot.src);
     }
@@ -446,6 +537,20 @@ function collectExtraMediaEntries(sceneSnapshots) {
     }
     for (const s of sc.sounds ?? []) {
       if (s.path) referencedPaths.add(s.path);
+    }
+  }
+
+  for (const journal of game.journal ?? []) {
+    for (const page of journal.pages ?? []) {
+      if (page?.src && ["image", "pdf", "video"].includes(page.type)) {
+        track(
+          "JournalEntryPage",
+          page.uuid || journal.uuid,
+          `${journal.name} › ${page.name || page.id}`,
+          "src",
+          page.src
+        );
+      }
     }
   }
 
@@ -585,18 +690,43 @@ function collectWorldFlagEntries(includeChatMessages = false) {
     }
   };
 
+  const getEmbeddedNames = (doc) => {
+    const meta = doc?.constructor?.metadata?.embedded;
+    if (meta && typeof meta === "object") return Object.values(meta);
+    return EMBEDDED_FLAG_COLLECTIONS;
+  };
+
+  const walkDocFlags = (doc, parentDoc = null) => {
+    extractDocFlags(doc, parentDoc);
+    for (const embName of getEmbeddedNames(doc)) {
+      const embedded = doc[embName];
+      if (!embedded) continue;
+      if (embName === "delta" && typeof embedded === "object" && typeof embedded[Symbol.iterator] !== "function") {
+        extractDocFlags(embedded, doc);
+        continue;
+      }
+      if (typeof embedded[Symbol.iterator] !== "function") continue;
+      for (const child of embedded) {
+        if (!child) continue;
+        extractDocFlags(child, doc);
+        if (child.effects && typeof child.effects[Symbol.iterator] === "function") {
+          for (const eff of child.effects) extractDocFlags(eff, child);
+        }
+        if (child.behaviors && typeof child.behaviors[Symbol.iterator] === "function") {
+          for (const beh of child.behaviors) extractDocFlags(beh, child);
+        }
+        if (child.delta && typeof child.delta === "object") {
+          extractDocFlags(child.delta, child);
+        }
+      }
+    }
+  };
+
   for (const colName of collections) {
     const collection = game[colName];
     if (!collection) continue;
     for (const doc of collection) {
-      extractDocFlags(doc, null);
-      for (const embName of EMBEDDED_FLAG_COLLECTIONS) {
-        const embedded = doc[embName];
-        if (!embedded || typeof embedded[Symbol.iterator] !== "function") continue;
-        for (const child of embedded) {
-          extractDocFlags(child, doc);
-        }
-      }
+      walkDocFlags(doc, null);
     }
   }
 
@@ -653,23 +783,23 @@ export async function runWorldAudit(overrides = {}, runtimeOptions = {}) {
   let catalog;
   const uuidsReport = await auditUuidReferences(worldDocs, {
     signal,
+    concurrency: 8,
     get catalog() {
       return catalog ??= buildCandidateCatalog();
     },
     ignoredOccurrenceIds: new Set(ignoreRules.uuids),
     minAutoConfidence: thresholds.uuidMinAutoConfidence,
     hasPack: (packId) => Boolean(game.packs?.has?.(packId)),
-    resolveUuid: async (uuid) => {
+    resolveDocument: async (uuid) => {
       try {
-        const doc = await fromUuid(uuid);
-        return Boolean(doc);
+        return (await fromUuid(uuid)) ?? null;
       } catch {
-        return false;
+        return null;
       }
     },
-    resolveAnchor: async (uuid, anchor) => {
+    resolveAnchor: async (uuid, anchor, cachedDoc) => {
       try {
-        const doc = await fromUuid(uuid);
+        const doc = cachedDoc !== undefined ? cachedDoc : await fromUuid(uuid);
         if (!doc) return null;
         const html = doc.text?.content ?? "";
         const md = doc.text?.markdown ?? "";
@@ -766,20 +896,22 @@ export async function runWorldAudit(overrides = {}, runtimeOptions = {}) {
     history
   });
 
-  if (runtimeOptions?.recordHistory !== false && Object.keys(overrides).length === 0) {
-    history = await appendAuditHistorySnapshot({
-      generatedAt: draftReport.generatedAt,
-      healthScore: draftReport.summary.healthScore,
-      totalIssues: draftReport.summary.totalIssues,
-      reclaimableBytes: draftReport.statistics.storageStats.totalReclaimableBytes
-    });
-    // History changes the comparison only. Keep the same statistics and scan timestamp.
-    draftReport.history = history;
-    const comparison = buildComparisonFromHistory(
-      draftReport.summary, draftReport.statistics, history, draftReport.generatedAt
-    );
-    if (comparison) draftReport.comparison = comparison;
-    else delete draftReport.comparison;
+  if (Object.keys(overrides).length === 0) {
+    if (runtimeOptions?.recordHistory !== false) {
+      history = await appendAuditHistorySnapshot({
+        generatedAt: draftReport.generatedAt,
+        healthScore: draftReport.summary.healthScore,
+        totalIssues: draftReport.summary.totalIssues,
+        reclaimableBytes: draftReport.statistics.storageStats.totalReclaimableBytes
+      });
+      // History changes the comparison only. Keep the same statistics and scan timestamp.
+      draftReport.history = history;
+      const comparison = buildComparisonFromHistory(
+        draftReport.summary, draftReport.statistics, history, draftReport.generatedAt
+      );
+      if (comparison) draftReport.comparison = comparison;
+      else delete draftReport.comparison;
+    }
     if (runtimeOptions?.persistReport !== false) {
       await saveLastAuditReport(draftReport);
     }

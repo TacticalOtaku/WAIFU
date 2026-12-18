@@ -10,7 +10,8 @@ Audit multi-level scenes, broken `@UUID` links, oversized world settings, leftov
 
 [![Release](https://img.shields.io/github/v/release/TacticalOtaku/WAIFU?style=flat-square&label=Release&color=b8860b)](https://github.com/TacticalOtaku/WAIFU/releases/latest)
 [![Release Workflow](https://img.shields.io/github/actions/workflow/status/TacticalOtaku/WAIFU/release.yml?style=flat-square&label=Release%20CI)](https://github.com/TacticalOtaku/WAIFU/actions/workflows/release.yml)
-[![Foundry VTT](https://img.shields.io/badge/Foundry_VTT-v14-ff6400?style=flat-square)](https://foundryvtt.com/)
+[![Foundry VTT](https://img.shields.io/badge/Foundry_VTT-14.371-ff6400?style=flat-square)](https://foundryvtt.com/)
+[![dnd5e](https://img.shields.io/badge/dnd5e-6.1.2-c83232?style=flat-square)](https://github.com/foundryvtt/dnd5e)
 [![Languages](https://img.shields.io/badge/Languages-EN_%7C_RU-2e7d32?style=flat-square)](lang/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-3b82f6?style=flat-square)](LICENSE)
 
@@ -28,7 +29,7 @@ In Foundry VTT (**Setup → Add-on Modules → Install Module**), paste the Mani
 https://github.com/TacticalOtaku/WAIFU/releases/latest/download/module.json
 ```
 
-**Requirements:** Foundry VTT 14, any game system, no external dependencies.  
+**Requirements:** Foundry VTT 14.371 (max 14), `dnd5e` 6.1.2, no external dependencies.  
 **Manual install:** Download `waifu-v<version>.zip` from [GitHub Releases](https://github.com/TacticalOtaku/WAIFU/releases/latest), extract it into `Data/modules/waifu`, and enable **WAIFU: World Audit & Integrity** under **Manage Modules**.
 
 ---
@@ -40,7 +41,7 @@ WAIFU scans your Foundry VTT world and scores overall health (`0–100%`). It tr
 The first time you open WAIFU with no saved data, it runs a world scan automatically and saves the result. Later opens load that saved report instead of scanning again, and cleanups patch the report in place. When you want fresh numbers after manual edits or module changes, start a scan from the header button.
 
 > [!NOTE]
-> Built for Foundry VTT v14 (multi-level `Scene.levels`, `ApplicationV2`, and Loreframe journal blocks) with full English and Russian localization. The interface shares its typography and palette with Bestiary Journal and Build-n-Action.
+> Built for Foundry VTT 14.371 and `dnd5e` 6.1.2 (`Scene.levels`, `ActiveEffect` V2 `system.changes`, `ApplicationV2`, and Loreframe 0.4.x journal blocks and bookmarks) with full English and Russian localization. The interface shares its typography and palette with Bestiary Journal and Build-n-Action.
 
 ---
 
@@ -74,7 +75,7 @@ GMs can launch WAIFU from four places:
 | **`@UUID` Integrity** | Link validity bar and top offending documents. Full view charts link health across `JournalEntry`, Loreframe blocks, `Actor`, `Item`, `RollTable`, `Macro`, and `Scene`, checks `#anchor` targets, and supports filtering, fuzzy suggestions, manual catalog picking, optional `{label}` sync, and single-click or batch replace, unlink, and ignore. |
 | **Database Storage & Flags** | Reclaimable DB footprint and top offending namespaces. Full view breaks down storage by module, lets you inspect raw JSON payloads, multi-select (`Shift+Click`) to delete or ignore without re-scanning, download backups, or restore from JSON. |
 | **Report Studio & Thresholds** | `.html` / `.md` / `.json` / `Journal` export buttons. Full view pairs deferred, revision-cached Visual, Markdown, and Journal previews beside inline editors for all 15 thresholds. |
-| **Actors & Items JSON Audit** | Inline view plus standalone pop-out window (`WAIFU.openEntityAudit()`), empty by default. Drop an `Actor`, `Item`, `Folder` (recursive subfolders), or `Actor`/`Item` `Compendium` to inspect and clean leftover flags, `prototypeToken` flags, `ActiveEffect.changes`, `@UUID` links, and `modules/<id>/` strings from deleted or disabled modules without running a world audit. |
+| **Actors & Items JSON Audit** | Inline view plus standalone pop-out window (`WAIFU.openEntityAudit()`), empty by default. Drop an `Actor`, `Item`, `Folder` (recursive subfolders), or `Actor`/`Item` `Compendium` to inspect and clean leftover flags, `prototypeToken` flags, `ActiveEffect` V2 `system.changes`, `@UUID` links, and `modules/<id>/` strings from deleted or disabled modules without running a world audit. |
 
 ### Persistence and Progress Overlay
 
@@ -90,15 +91,15 @@ Switch between Night (dark slate) and Parchment (warm light) themes and six acce
 
 ## Diagnostics & Auto-Fix
 
-### 1. Heavy Scenes & Media (`v14` Multi-Level Ready)
+### 1. Heavy Scenes & Media (`v14.371` Multi-Level)
 
-Checks `Scene.levels` (backgrounds and foregrounds), top-level scene art, placed `Tile` textures, `Wall` segments, `AmbientLight` sources, `Token` lights and video textures, `Drawing` videos, and scene weather.
+Checks `Scene.levels` (`background`, `foreground`, and read-only `fog.src`), `Scene.thumb`, placed `Tile` textures, `Wall` segments, `AmbientLight` sources, `Token` lights and video textures, `Drawing` videos, and scene weather.
 
 - **Detects:**
   - Textures wider than `4096 px` or above `18 MP`
   - Uncompressed or legacy raster formats (`PNG`, `JPG`, `JPEG`, `BMP`, `TGA`, `TIFF`, `GIF`) instead of `WebP`
   - Scenes above wall (`> 300`), ambient light (`> 40`), or animation (`> 15`) limits
-  - Zero-length walls and exact-duplicate wall segments (matching door type, movement/sense restrictions, elevation, and v14 levels)
+  - Zero-length walls and exact-duplicate wall segments (matching `dir` with one-way flip on reversed endpoints, door type/state/sound, `threshold`, movement/sense restrictions, and v14 `levels`)
 - **Auto-fixes:**
   - **In-browser WebP conversion:** Re-encodes raster textures via `OffscreenCanvas` or `<canvas>` and uploads via Foundry `FilePicker`. Original files stay untouched on disk.
   - **Protected paths:** Files under `modules/`, `systems/`, `icons/`, and `ui/` are never overwritten in place; converted `.webp` files go to `worlds/<worldId>/waifu-optimized/` and scene, level, and tile paths update automatically.
@@ -106,9 +107,9 @@ Checks `Scene.levels` (backgrounds and foregrounds), top-level scene art, placed
 
 ### 2. Broken `@UUID` Scanner
 
-Walks `JournalEntry` and `JournalEntryPage` (`text.content`, `text.markdown`, `system`, `flags` including `data-loreframe-template` HTML blocks and dotted flag keys), plus `Actor`, embedded `Item`, and embedded `ActiveEffect`.
+Walks `JournalEntry` and `JournalEntryPage` (`text.content`, `text.markdown`, `system`, `flags` including `data-loreframe-template` / `data-loreframe-pin-uuid` HTML blocks and dotted flag keys), `Actor`, world `Item`, embedded `Item` and `ActiveEffect` (including `system.origin` and `item.effects`), `RollTable`, `Macro`, `Scene` notes/regions, and read-only `loreframe.bookmarks` when Loreframe is active. Also checks `Scene.thumb` and `JournalEntryPage.src` (`image`, `pdf`, `video`) for missing media.
 
-- **Validates:** `@UUID[...]{...}` enrichers, `<a data-uuid="...">` links, `#anchor` headings, relative `.SubDoc.id` links, and plain UUIDs under link fields in `flags` or `system`.
+- **Validates:** `@UUID[...]{...}` enrichers, `<a data-uuid="...">` links, `#anchor` headings, relative `.SubDoc.id` links, plain UUIDs under link fields in `flags` or `system`, and flags 4-part v10 `Compendium.<scope>.<pack>.<id>` strings with a `legacy-format` warning.
 - **Auto-fix:** Ranks matches across world documents and loaded compendium packs by `Document` type and Dice bigram similarity. Supports single-click replace, batch replacement for 100% exact matches, and safe unlinking that keeps visible text.
 
 ### 3. World Settings & Orphaned Flags
@@ -133,7 +134,7 @@ Every scan exports in four formats:
 - **Visual HTML Report (`.html`):** Standalone HTML file with eight inline SVG charts, Night/Parchment toggle, and `@media print` rules for PDF export.
 - **Markdown Report (`.md`):** Score penalty tables, Unicode bar charts, `Min / Avg / Median / P95 / Max` scene metrics, top namespaces, and findings tables.
 - **Foundry Journal Entry:** Creates a `JournalEntry` inside your world using semantic HTML tables compatible with ProseMirror.
-- **JSON Report (`.json`):** Machine-readable output (`schemaVersion: 2`) with `summary`, `statistics`, and full finding lists.
+- **JSON Report (`.json`):** Machine-readable output (`schemaVersion: 3`) with `summary`, `statistics`, and full finding lists.
 
 <details>
 <summary><strong>World Health Score formula (0–100%)</strong></summary>

@@ -9,74 +9,61 @@ import {
 } from "./utils.mjs";
 
 /**
- * Collect unique media texture slots from a v14 Scene snapshot (levels + scene fallback + tiles).
+ * Collect unique media texture slots from a v14 Scene snapshot (levels + tiles).
  * @param {Object} scene
  * @returns {Array<Object>}
  */
 export function collectSceneImageSlots(scene) {
   const slots = [];
   const levels = Array.isArray(scene.levels) ? scene.levels : [];
-  const seenLevelPaths = new Set();
 
   for (const level of levels) {
     if (!level) continue;
     const levelLabel = level.name || level.id || "Level";
+    const fallbackWidth = Number(level.width) || Number(scene.width) || 0;
+    const fallbackHeight = Number(level.height) || Number(scene.height) || 0;
     if (level.backgroundSrc) {
-      seenLevelPaths.add(`bg:${level.backgroundSrc}`);
       slots.push({
         slotType: "level-background",
         levelId: level.id,
         levelName: levelLabel,
         tileId: null,
         src: level.backgroundSrc,
-        fallbackWidth: Number(level.width) || Number(scene.width) || 0,
-        fallbackHeight: Number(level.height) || Number(scene.height) || 0
+        fallbackWidth,
+        fallbackHeight
       });
     }
     if (level.foregroundSrc) {
-      seenLevelPaths.add(`fg:${level.foregroundSrc}`);
       slots.push({
         slotType: "level-foreground",
         levelId: level.id,
         levelName: levelLabel,
         tileId: null,
         src: level.foregroundSrc,
-        fallbackWidth: Number(level.width) || Number(scene.width) || 0,
-        fallbackHeight: Number(level.height) || Number(scene.height) || 0
+        fallbackWidth,
+        fallbackHeight
       });
     }
-  }
-
-  // Fallback for scenes with top-level background/foreground not represented in levels
-  if (scene.backgroundSrc && !seenLevelPaths.has(`bg:${scene.backgroundSrc}`)) {
-    slots.push({
-      slotType: "scene-background",
-      levelId: null,
-      levelName: null,
-      tileId: null,
-      src: scene.backgroundSrc,
-      fallbackWidth: Number(scene.width) || 0,
-      fallbackHeight: Number(scene.height) || 0
-    });
-  }
-  if (scene.foregroundSrc && !seenLevelPaths.has(`fg:${scene.foregroundSrc}`)) {
-    slots.push({
-      slotType: "scene-foreground",
-      levelId: null,
-      levelName: null,
-      tileId: null,
-      src: scene.foregroundSrc,
-      fallbackWidth: Number(scene.width) || 0,
-      fallbackHeight: Number(scene.height) || 0
-    });
+    if (level.fogSrc) {
+      slots.push({
+        slotType: "level-fog",
+        levelId: level.id,
+        levelName: levelLabel,
+        tileId: null,
+        src: level.fogSrc,
+        fallbackWidth,
+        fallbackHeight
+      });
+    }
   }
 
   const tiles = Array.isArray(scene.tiles) ? scene.tiles : [];
   for (const tile of tiles) {
     if (!tile?.src) continue;
+    const tileLevelIds = Array.isArray(tile.levels) ? tile.levels : [];
     slots.push({
       slotType: "tile",
-      levelId: tile.levelId ?? null,
+      levelId: tileLevelIds[0] ?? null,
       levelName: null,
       tileId: tile.id,
       src: tile.src,
@@ -114,20 +101,30 @@ export function findRedundantWalls(walls, options = {}) {
       continue;
     }
 
-    // Normalize endpoint order so reversed identical segments deduplicate safely
+    // Normalize endpoint order and flip one-way direction (LEFT=1 <-> RIGHT=2) so reversed identical walls match
     const forward = x1 < x2 || (x1 === x2 && y1 <= y2);
     const ax = forward ? x1 : x2;
     const ay = forward ? y1 : y2;
     const bx = forward ? x2 : x1;
     const by = forward ? y2 : y1;
+    const rawDir = Number(wall.dir) || 0;
+    const normDir = forward ? rawDir : rawDir === 1 ? 2 : rawDir === 2 ? 1 : 0;
+    const th = wall.threshold;
+    const thresholdKey =
+      th && typeof th === "object"
+        ? [th.light ?? "", th.sight ?? "", th.sound ?? "", th.attenuation ?? ""].join(",")
+        : "";
     const levelsKey = Array.isArray(wall.levels) ? [...wall.levels].sort().join(",") : "";
     const propKey = [
       wall.move ?? "",
       wall.sight ?? "",
       wall.light ?? "",
       wall.sound ?? "",
+      normDir,
       wall.door ?? 0,
-      wall.elevation ?? "",
+      wall.ds ?? 0,
+      wall.doorSound ?? "",
+      thresholdKey,
       levelsKey
     ].join("|");
     const signature = `${ax},${ay}|${bx},${by}|${propKey}`;
@@ -184,7 +181,11 @@ export function evaluateSceneMetrics(sceneData, customThresholds = {}) {
   const isIgnored = Boolean(sceneData.isIgnored);
 
   const maxAsset = assets.reduce(
-    (best, item) => (item.maxEdge > best.maxEdge || item.megapixels > best.megapixels ? item : best),
+    (best, item) =>
+      item.megapixels > best.megapixels ||
+      (item.megapixels === best.megapixels && item.maxEdge > best.maxEdge)
+        ? item
+        : best,
     { width: 0, height: 0, maxEdge: 0, megapixels: 0 }
   );
 
@@ -333,7 +334,11 @@ export function analyzeScene(scene, assetMetaMap = new Map(), customThresholds =
       isUnoptimizedRaster: unoptimizedRaster,
       isVideo: video,
       isOversized: oversized,
-      canAutoConvert: unoptimizedRaster && !isMissing && !slot.src.startsWith("data:")
+      canAutoConvert:
+        unoptimizedRaster &&
+        !isMissing &&
+        slot.slotType !== "level-fog" &&
+        !slot.src.startsWith("data:")
     };
   });
 
@@ -518,7 +523,6 @@ export function summarizeScenes(scenesList) {
     totalLights: results.reduce((sum, s) => sum + (s.lightsCount ?? 0), 0),
     totalAnimations: results.reduce((sum, s) => sum + (s.animationsCount ?? 0), 0),
     items: results,
-    allItems: allResults,
     convertibleAssets
   };
 }

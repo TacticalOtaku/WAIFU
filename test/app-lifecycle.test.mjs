@@ -32,6 +32,40 @@ function installAppTestGlobals() {
     };
   }
 
+  class MockForcedDeletion {}
+  class MockForcedReplacement {
+    constructor(value) { this.value = value; }
+    static create(value) { return new MockForcedReplacement(value); }
+  }
+  const applyMockPatch = (target, patch) => {
+    for (const [k, v] of Object.entries(patch)) {
+      if (k.startsWith("flags.")) {
+        const ns = k.slice(6);
+        if (v instanceof MockForcedDeletion) delete target.flags[ns];
+        else if (v instanceof MockForcedReplacement) target.flags[ns] = v.value;
+        else target.flags[ns] = v;
+      } else if (k === "flags" && v instanceof MockForcedReplacement) {
+        target.flags = v.value;
+      } else if (k === "prototypeToken.flags" && v instanceof MockForcedReplacement) {
+        target.prototypeToken.flags = v.value;
+      } else if (k.startsWith("prototypeToken.flags.")) {
+        const ns = k.slice("prototypeToken.flags.".length);
+        if (v instanceof MockForcedDeletion) delete target.prototypeToken.flags[ns];
+        else if (v instanceof MockForcedReplacement) target.prototypeToken.flags[ns] = v.value;
+      } else if (k.startsWith("system.")) {
+        const top = k.slice(7);
+        target.system[top] = v instanceof MockForcedReplacement ? v.value : v;
+      } else if (k === "system") {
+        target.system = v instanceof MockForcedReplacement ? v.value : v;
+      } else {
+        target[k] = v instanceof MockForcedReplacement ? v.value : v;
+      }
+    }
+  };
+  const flushAsync = async (ticks = 12) => {
+    for (let i = 0; i < ticks; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+
   const actorObj = {
     id: "a1",
     uuid: "Actor.a1",
@@ -46,9 +80,7 @@ function installAppTestGlobals() {
     items: [],
     effects: [],
     async update(patch) {
-      for (const [k] of Object.entries(patch)) {
-        if (k.startsWith("flags.-=")) delete this.flags[k.slice(8)];
-      }
+      applyMockPatch(this, patch);
     }
   };
   const pageObj = {
@@ -125,7 +157,14 @@ function installAppTestGlobals() {
   globalThis.foundry = {
     applications: {
       api: { ApplicationV2: MockApplicationV2, DialogV2, HandlebarsApplicationMixin },
+      apps: { FilePicker: { implementation: { browse: async () => ({ files: [] }) } } },
       instances: new Map()
+    },
+    data: {
+      operators: {
+        ForcedDeletion: MockForcedDeletion,
+        ForcedReplacement: MockForcedReplacement
+      }
     },
     utils: {
       deepClone: (v) => structuredClone(v),
@@ -142,9 +181,9 @@ function installAppTestGlobals() {
     }
   };
   globalThis.game = {
-    version: "14.367",
+    version: "14.371",
     world: { id: "lifecycle-world", title: "Lifecycle World" },
-    system: { id: "dnd5e", version: "5.3.3" },
+    system: { id: "dnd5e", version: "6.1.2" },
     i18n: { lang: "en", localize: (k) => k },
     modules: asFoundryCollection([
       ["waifu", { id: "waifu", active: true }],
@@ -177,7 +216,7 @@ function installAppTestGlobals() {
     }
   };
 
-  return { settingsData, worldStorageDocs, actorObj, pageObj, dialogWaitCalls };
+  return { settingsData, worldStorageDocs, actorObj, pageObj, dialogWaitCalls, applyMockPatch, flushAsync };
 }
 
 test("WaifuAuditApp auto-audits only on first run, persists across re-login, and skips re-audit on cleanup/multi-select delete", async () => {
@@ -190,7 +229,7 @@ test("WaifuAuditApp auto-audits only on first run, persists across re-login, and
   };
 
   try {
-    const { settingsData, worldStorageDocs, actorObj, pageObj } = installAppTestGlobals();
+    const { settingsData, worldStorageDocs, actorObj, pageObj, flushAsync } = installAppTestGlobals();
     const { WaifuAuditApp } = await import("../scripts/app/audit-app.mjs");
 
     let auditExecutions = 0;
@@ -203,7 +242,7 @@ test("WaifuAuditApp auto-audits only on first run, persists across re-login, and
     try {
       // 1. Very first open with no persisted report -> triggers first automatic audit
       const firstApp = WaifuAuditApp.openWindow();
-      await new Promise((r) => setTimeout(r, 20));
+      await flushAsync();
       assert.equal(auditExecutions, 1);
       assert.ok(firstApp._report);
       assert.equal(firstApp._report.settings.flaggedCount, 3);
@@ -215,14 +254,14 @@ test("WaifuAuditApp auto-audits only on first run, persists across re-login, and
       await firstApp.close();
       globalThis.foundry.applications.instances.clear();
       const reopenedApp = WaifuAuditApp.openWindow();
-      await new Promise((r) => setTimeout(r, 20));
+      await flushAsync();
       assert.equal(auditExecutions, 1, "Reopening after first audit must NOT auto-run audit");
       assert.equal(reopenedApp._report.generatedAt, firstApp._report.generatedAt);
       assert.equal(reopenedApp._report.settings.flaggedCount, 3);
 
       const menuOpenedApp = new WaifuAuditApp();
       menuOpenedApp.render({ force: true });
-      await new Promise((r) => setTimeout(r, 20));
+      await flushAsync();
       assert.equal(auditExecutions, 1, "Opening via registerMenu after first audit must NOT auto-run audit");
 
       // 3. Multi-select delete two world settings without triggering any audit, while streaming progress details
@@ -279,7 +318,7 @@ test("WaifuAuditApp auto-audits only on first run, persists across re-login, and
       // 6. Verify persisted report reflects all local cleanups after another simulated reload
       await reopenedApp.close();
       const afterCleanupReload = WaifuAuditApp.openWindow();
-      await new Promise((r) => setTimeout(r, 20));
+      await flushAsync();
       assert.equal(auditExecutions, 1);
       assert.equal(afterCleanupReload._report.settings.flaggedCount, 0);
       assert.equal(afterCleanupReload._report.settings.ignoredCount, 1);
@@ -311,7 +350,7 @@ test("WaifuEntityAuditApp opens empty by default, scans dropped Folders & Compen
   };
 
   try {
-    installAppTestGlobals();
+    const { applyMockPatch } = installAppTestGlobals();
 
     const embeddedItem = {
       id: "ei1",
@@ -323,9 +362,7 @@ test("WaifuEntityAuditApp opens empty by default, scans dropped Folders & Compen
       flags: { "disabled-mod": { tag: "keep-inactive" } },
       effects: [],
       async update(patch) {
-        for (const k of Object.keys(patch)) {
-          if (k.startsWith("flags.-=")) delete this.flags[k.slice(8)];
-        }
+        applyMockPatch(this, patch);
       }
     };
     const droppedActor = {
@@ -341,11 +378,7 @@ test("WaifuEntityAuditApp opens empty by default, scans dropped Folders & Compen
       items: [embeddedItem],
       effects: [],
       async update(patch) {
-        if ("flags.-=gone-mod" in patch) delete this.flags["gone-mod"];
-        if ("img" in patch) this.img = patch.img;
-        if ("system.description.value" in patch) this.system.description.value = patch["system.description.value"];
-        if ("system.==description" in patch) this.system.description = patch["system.==description"];
-        if ("==system" in patch) this.system = patch["==system"];
+        applyMockPatch(this, patch);
       }
     };
     const subFolder = { id: "f-sub", documentName: "Folder", type: "Actor", name: "Sub", contents: [droppedActor], children: [] };
@@ -455,23 +488,27 @@ test("Consecutive deletions in the same section animate overlay from 0%->100% cl
   };
 
   try {
-    const { worldStorageDocs } = installAppTestGlobals();
+    const { worldStorageDocs, flushAsync } = installAppTestGlobals();
     worldStorageDocs.length = 0;
     for (const key of ["gone.one", "gone.two", "gone.three"]) {
       const doc = { key, value: "x".repeat(20_000) };
       doc.delete = async () => {
-        await new Promise((r) => setTimeout(r, 2));
+        await Promise.resolve();
         const idx = worldStorageDocs.indexOf(doc);
         if (idx >= 0) worldStorageDocs.splice(idx, 1);
       };
       worldStorageDocs.push(doc);
     }
 
-    globalThis.requestAnimationFrame = (cb) => setTimeout(() => cb(Date.now()), 4);
+    let fakeFrameTime = 0;
+    globalThis.requestAnimationFrame = (cb) => {
+      queueMicrotask(() => cb((fakeFrameTime += 16)));
+      return 1;
+    };
 
     const { WaifuAuditApp } = await import("../scripts/app/audit-app.mjs");
     const app = WaifuAuditApp.openWindow();
-    await new Promise((r) => setTimeout(r, 25));
+    await flushAsync();
 
     // Attach lightweight live overlay DOM element mock to app.element
     const offsetHistory = [];
@@ -512,7 +549,7 @@ test("Consecutive deletions in the same section animate overlay from 0%->100% cl
     const origRender = app.render.bind(app);
     app.render = async function (...args) {
       renderCalls += 1;
-      await new Promise((r) => setTimeout(r, 4));
+      await Promise.resolve();
       return origRender(...args);
     };
 
@@ -556,10 +593,10 @@ test("WaifuAuditApp defers heavy report previews until Report tab is active and 
   };
 
   try {
-    installAppTestGlobals();
+    const { flushAsync } = installAppTestGlobals();
     const { WaifuAuditApp } = await import("../scripts/app/audit-app.mjs");
     const app = WaifuAuditApp.openWindow();
-    await new Promise((r) => setTimeout(r, 25));
+    await flushAsync();
 
     // 1. On Hub / Storage tabs, heavy report preview generation is skipped completely
     const hubCtx = await app._prepareContext({});
@@ -731,4 +768,96 @@ test("UUID source and target stay separate, and macro calls are excluded from un
   assert.equal(hero.canUnlink, true);
   assert.equal(uuidRows.find((row) => row.syntax === "from-uuid").canUnlink, false);
   assert.equal(uuidsUnmatchedCount, 1);
+});
+
+test("partial deleteFlagGroup failure retains untouched targets and manual UUID pick preserves label on missing-anchor", async (t) => {
+  const previous = Object.fromEntries(
+    ["game", "foundry", "fromUuid", "fromUuidSync", "ui"].map((key) => [key, globalThis[key]])
+  );
+  t.after(() => Object.assign(globalThis, previous));
+  const { actorObj, pageObj } = installAppTestGlobals();
+  const secondActor = {
+    id: "a2",
+    uuid: "Actor.a2",
+    name: "Failing Hero",
+    flags: { "old-flag-mod": { junk: "z".repeat(200) } },
+    items: [],
+    effects: [],
+    async update() {
+      throw new Error("write denied");
+    }
+  };
+  game.actors.push(secondActor);
+  const origFromUuid = globalThis.fromUuid;
+  globalThis.fromUuid = async (uuid) => (uuid === secondActor.uuid ? secondActor : origFromUuid(uuid));
+
+  const { WaifuAuditApp } = await import("../scripts/app/audit-app.mjs");
+  const app = new WaifuAuditApp();
+  await app.executeAudit();
+
+  const group = app._report.flags.groups.find((g) => g.namespace === "old-flag-mod");
+  assert.equal(group.targets.length, 2);
+  app._selection.flags.add(group.id);
+  await WaifuAuditApp.DEFAULT_OPTIONS.actions.deleteSelectedFlagGroups.call(app);
+  assert.equal(actorObj.flags["old-flag-mod"], undefined);
+  assert.ok(secondActor.flags["old-flag-mod"]);
+  const remainingGroup = app._report.flags.groups.find((g) => g.namespace === "old-flag-mod");
+  assert.ok(remainingGroup);
+  assert.deepEqual(remainingGroup.targets.map((tgt) => tgt.docUuid), ["Actor.a2"]);
+
+  // Inject a missing-anchor occurrence and verify #onPickUuidManual keeps its original label
+  pageObj.text.content = "<p>@UUID[JournalEntry.j1.JournalEntryPage.p1#old-sec]{Keep Label}</p>";
+  const anchorOcc = {
+    id: "occ-anchor",
+    rootUuid: pageObj.uuid,
+    targetUuid: pageObj.uuid,
+    rootDocName: "Lore",
+    targetDocName: "Lore",
+    rawUuid: "JournalEntry.j1.JournalEntryPage.p1#old-sec",
+    rawMatch: "@UUID[JournalEntry.j1.JournalEntryPage.p1#old-sec]{Keep Label}",
+    index: 3,
+    syntax: "enricher",
+    label: "Keep Label",
+    reason: "missing-anchor",
+    pathSegments: ["text", "content"],
+    readOnly: false
+  };
+  app._report.uuids.items.push(anchorOcc);
+  app._report.uuids.brokenCount += 1;
+  app._updateUuidLabel = true;
+  app._openDialog = async (config) => {
+    let clickHandler = null;
+    const resultsEl = {
+      innerHTML: "",
+      addEventListener: (type, cb) => {
+        if (type === "click") clickHandler = cb;
+      }
+    };
+    const searchInput = { value: "", addEventListener() {} };
+    const anyTypeBox = { checked: false, addEventListener() {} };
+    const mockRoot = {
+      querySelector: (sel) => {
+        if (sel === "[data-manual-search]") return searchInput;
+        if (sel === "[data-manual-anytype]") return anyTypeBox;
+        if (sel === "[data-manual-results]") return resultsEl;
+        return null;
+      }
+    };
+    config.render?.(null, { element: mockRoot });
+    clickHandler?.({
+      target: {
+        closest: () => ({
+          dataset: {
+            pickUuid: "JournalEntry.j1.JournalEntryPage.p1#new-sec",
+            pickName: "New Heading"
+          }
+        })
+      }
+    });
+    return "cancel";
+  };
+  await WaifuAuditApp.DEFAULT_OPTIONS.actions.pickUuidManual.call(app, null, {
+    dataset: { occId: "occ-anchor" }
+  });
+  assert.equal(pageObj.text.content, "<p>@UUID[JournalEntry.j1.JournalEntryPage.p1#new-sec]{Keep Label}</p>");
 });

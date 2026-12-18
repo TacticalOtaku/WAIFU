@@ -9,7 +9,8 @@ const COMPENDIUM_REF_REGEX =
   /\bCompendium\.([a-z0-9][a-z0-9_-]*)\.([a-z0-9][a-z0-9_-]*)(?:\.[^\s"'\]}<>#]+)?(?:#[^\s"'\]}<>]+)?/gi;
 const FLAG_REF_REGEX = /(?:\bflags|@flags)\.([a-z0-9][a-z0-9_-]*)\.[a-z0-9_.-]+/gi;
 const DATA_MODULE_ATTR_REGEX = /\bdata-module=(["'])([a-z0-9][a-z0-9_-]*)\1/gi;
-const LOREFRAME_ATTR_REGEX = /\bdata-loreframe-template=(["'])([^"']+)\1/i;
+const LOREFRAME_ATTR_REGEX =
+  /\bdata-loreframe-(?:template|pin-uuid|pin-type|instance|field|preset|slot|version|contents|checked|hint|opt-[a-z-]+)(?:=(["'])([^"']*)\1)?/gi;
 const ENRICHER_UUID_REGEX = /@UUID\[([^\]]+)\](?:\{([^}]*)\})?/g;
 const HTML_DATA_UUID_REGEX = /<a\b[^>]*\bdata-uuid=(["'])([^"']+)\1[^>]*>([\s\S]*?)<\/a>/gi;
 
@@ -97,8 +98,12 @@ function extractModuleReferencesFromString(str) {
     }
   }
 
-  if (str.includes("data-loreframe-template") && LOREFRAME_ATTR_REGEX.test(str)) {
-    push("loreframe", "module-attr", "data-loreframe-template");
+  if (str.includes("data-loreframe-")) {
+    LOREFRAME_ATTR_REGEX.lastIndex = 0;
+    let m;
+    while ((m = LOREFRAME_ATTR_REGEX.exec(str)) !== null) {
+      push("loreframe", "module-attr", m[0]);
+    }
   }
 
   return matches;
@@ -125,13 +130,18 @@ function walkJsonStrings(value, basePath, onString, seen = new WeakSet()) {
   }
 }
 
+function matchesCompendiumRef(candidate, compendiumRef) {
+  return candidate === compendiumRef || candidate.startsWith(`${compendiumRef}#`);
+}
+
 function findMatchingUuidSyntax(str, compendiumRef) {
   if (str.includes("@UUID[")) {
     ENRICHER_UUID_REGEX.lastIndex = 0;
     let m;
     while ((m = ENRICHER_UUID_REGEX.exec(str)) !== null) {
-      if (m[1].trim().startsWith(compendiumRef)) {
-        return { syntax: "enricher", rawUuid: m[1].trim() };
+      const uuid = m[1].trim();
+      if (matchesCompendiumRef(uuid, compendiumRef)) {
+        return { syntax: "enricher", rawUuid: uuid, rawMatch: m[0], index: m.index };
       }
     }
   }
@@ -139,13 +149,15 @@ function findMatchingUuidSyntax(str, compendiumRef) {
     HTML_DATA_UUID_REGEX.lastIndex = 0;
     let m;
     while ((m = HTML_DATA_UUID_REGEX.exec(str)) !== null) {
-      if (m[2].trim().startsWith(compendiumRef)) {
-        return { syntax: "html-link", rawUuid: m[2].trim() };
+      const uuid = m[2].trim();
+      if (matchesCompendiumRef(uuid, compendiumRef)) {
+        return { syntax: "html-link", rawUuid: uuid, rawMatch: m[0], index: m.index };
       }
     }
   }
-  if (str.trim().startsWith(compendiumRef) && !/\s/.test(str.trim())) {
-    return { syntax: "bare-uuid", rawUuid: str.trim() };
+  const trimmed = str.trim();
+  if (matchesCompendiumRef(trimmed, compendiumRef) && !/\s/.test(trimmed)) {
+    return { syntax: "bare-uuid", rawUuid: trimmed, rawMatch: str, index: 0 };
   }
   return null;
 }
@@ -194,18 +206,23 @@ function scanBranchesForModuleStrings(branches, meta, context) {
         let canClean = false;
         let uuidRef = null;
         let changeIndex = null;
+        let changeId = null;
         let matchedKey = null;
         let matchedValue = null;
 
         if (
           meta.targetDocType === "ActiveEffect" &&
-          pathSegments[0] === "changes" &&
-          typeof pathSegments[1] === "number"
+          pathSegments[0] === "system" &&
+          pathSegments[1] === "changes" &&
+          typeof pathSegments[2] === "number"
         ) {
           kind = "effect-change";
           canClean = !meta.isLocked;
-          changeIndex = pathSegments[1];
-          const changeObj = Array.isArray(branchValue) ? branchValue[changeIndex] : null;
+          changeIndex = pathSegments[2];
+          const changeObj = Array.isArray(branchValue?.changes)
+            ? branchValue.changes[changeIndex]
+            : null;
+          changeId = changeObj?._id ?? null;
           matchedKey = changeObj?.key ?? null;
           matchedValue = changeObj?.value ?? null;
         } else if (ref.matchType === "compendium-ref") {
@@ -250,6 +267,7 @@ function scanBranchesForModuleStrings(branches, meta, context) {
           formattedSize: formatBytes(bytes),
           uuidRef,
           changeIndex,
+          changeId,
           matchedKey,
           matchedValue
         });
@@ -388,7 +406,7 @@ export function auditEntitySnapshot(snapshot, context) {
       embeddedScannedCount += 1;
       const effId = effect.id || effect._id;
       const effUuid = effect.uuid || `${parentUuid}.ActiveEffect.${effId}`;
-      const effName = effect.name || effect.label || effId || "ActiveEffect";
+      const effName = effect.name || effId || "ActiveEffect";
       const effMeta = {
         rootUuid,
         rootName,

@@ -13,9 +13,10 @@ export async function probeMediaAsset(src, timeoutMs = 4000, options = {}) {
   }
 
   const audio = isAudioAsset(src);
-  const video = !audio && isVideoAsset(src);
+  const pdf = !audio && /\.pdf(?:[?#]|$)/i.test(src);
+  const video = !audio && !pdf && isVideoAsset(src);
   const [dimensions, headInfo] = await Promise.all([
-    audio
+    audio || pdf
       ? Promise.resolve({ width: 0, height: 0, errored: false, timedOut: false })
       : video
         ? probeVideoDimensions(src, timeoutMs)
@@ -28,6 +29,7 @@ export async function probeMediaAsset(src, timeoutMs = 4000, options = {}) {
   const mediaMissing =
     !external &&
     !audio &&
+    !pdf &&
     dimensions.errored &&
     !dimensions.timedOut &&
     headInfo.statusCode !== 200;
@@ -37,7 +39,7 @@ export async function probeMediaAsset(src, timeoutMs = 4000, options = {}) {
     width: dimensions.width,
     height: dimensions.height,
     byteSize: headInfo.byteSize,
-    estimated: audio ? false : dimensions.width === 0,
+    estimated: audio || pdf ? false : dimensions.width === 0,
     missing,
     statusCode: headInfo.statusCode
   };
@@ -242,7 +244,7 @@ export async function encodeAssetToWebp(src, options = {}) {
 }
 
 function getFilePickerImpl() {
-  return foundry?.applications?.apps?.FilePicker?.implementation ?? globalThis.FilePicker;
+  return foundry.applications.apps.FilePicker.implementation;
 }
 
 /**
